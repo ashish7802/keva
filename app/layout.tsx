@@ -1,21 +1,21 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { Inter, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 
-const geistSans = Geist({
-  variable: '--font-geist-sans',
+const inter = Inter({
+  variable: '--font-inter',
   subsets: ['latin'],
 });
 
-const geistMono = Geist_Mono({
-  variable: '--font-geist-mono',
+const jetbrainsMono = JetBrains_Mono({
+  variable: '--font-jetbrains-mono',
   subsets: ['latin'],
 });
 
 export const metadata: Metadata = {
-  title: 'Kova — Hybrid AI Assistant',
+  title: 'Kova — AI Command Center',
   description:
-    'Cloud-hosted Gemini AI assistant with Google Search Grounding, auto news tab opener, live execution terminal, and optional Local Bridge.',
+    'Production-grade Hybrid AI Command Center powered by Gemini Search Grounding, Live Execution Terminal, and Local Bridge.',
 };
 
 export default function RootLayout({
@@ -26,7 +26,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-slate-50 text-slate-900`}
+        className={`${inter.variable} ${jetbrainsMono.variable} antialiased bg-[#FAFAFA] text-zinc-900`}
       >
         {children}
       </body>

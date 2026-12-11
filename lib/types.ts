@@ -55,13 +55,32 @@ export type LogEntry = {
 
 export type LocalBridgeStatus = 'checking' | 'connected' | 'offline';
 
+export type SystemStatsData = {
+  platform?: string;
+  osLabel?: string;
+  cpuModel?: string;
+  cpus?: number;
+  totalRamGb?: number;
+  freeRamGb?: number;
+  usedRamGb?: number;
+  ramPercent?: number;
+  uptimeHours?: number;
+};
+
 export type LocalBridgeResult = {
   ok: boolean;
   action: string;
   summary: string;
-  data?: Record<string, unknown>;
+  data?: SystemStatsData & Record<string, unknown>;
   error?: string;
 };
+
+export type ApiErrorCode =
+  | 'MISSING_API_KEY'
+  | 'INVALID_API_KEY'
+  | 'RATE_LIMIT'
+  | 'BAD_REQUEST'
+  | 'API_ERROR';
 
 export type ChatApiResponse = {
   reply: string;
@@ -83,4 +102,26 @@ export type ChatMessage = {
   localResult?: LocalBridgeResult | null;
   timestamp: string;
   durationMs?: number;
+  errorCode?: ApiErrorCode;
+};
+
+export type ChatSession = {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+  previousInteractionId?: string;
+};
+
+export type KovaSettings = {
+  newsTopics: string[];
+  bridgeUrl: string;
+  autoOpenTabs: boolean;
+};
+
+export const DEFAULT_SETTINGS: KovaSettings = {
+  newsTopics: ['Tech', 'AI', 'India', 'Finance'],
+  bridgeUrl: 'http://localhost:4000',
+  autoOpenTabs: false,
 };

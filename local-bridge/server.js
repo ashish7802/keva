@@ -44,14 +44,17 @@ function getSystemStats() {
   const totalGb = os.totalmem() / 1024 ** 3;
   const freeGb = os.freemem() / 1024 ** 3;
   const usedGb = totalGb - freeGb;
+  const ramPercent = totalGb > 0 ? Math.round((usedGb / totalGb) * 100) : 0;
+  const uptimeHours = Number((os.uptime() / 3600).toFixed(1));
   const cpus = os.cpus();
   const cpuModel = cpus[0]?.model?.trim() || 'Unknown CPU';
+  const osLabel = `${os.type()} ${os.release()} (${os.arch()})`;
 
   const summary = [
-    `OS: ${os.type()} ${os.release()} (${os.arch()})`,
+    `OS: ${osLabel}`,
     `CPU: ${cpuModel} (${cpus.length} cores)`,
     `RAM: ${usedGb.toFixed(1)} GB used / ${totalGb.toFixed(1)} GB total (${freeGb.toFixed(1)} GB free)`,
-    `Uptime: ${(os.uptime() / 3600).toFixed(1)} hrs`,
+    `Uptime: ${uptimeHours} hrs`,
   ].join('\n');
 
   return {
@@ -60,9 +63,14 @@ function getSystemStats() {
     summary,
     data: {
       platform: os.platform(),
+      osLabel,
+      cpuModel,
       cpus: cpus.length,
       totalRamGb: Number(totalGb.toFixed(2)),
       freeRamGb: Number(freeGb.toFixed(2)),
+      usedRamGb: Number(usedGb.toFixed(2)),
+      ramPercent,
+      uptimeHours,
     },
   };
 }
