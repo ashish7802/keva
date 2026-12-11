@@ -12,9 +12,9 @@ const SYSTEM_INSTRUCTION = `You are Kova, a fast, helpful, and concise AI assist
 
 Your job is to classify each user message into one of three intents and return valid JSON:
 1. "NEWS": User asks for today's news, latest headlines, current events, trending tech/world news, or live real-time updates.
-   - Use the google_search tool to fetch up-to-date, accurate information.
+   - If the google_search tool is available, use it to fetch up-to-date information.
    - Summarize the top stories concisely in "reply" (bullet points or short paragraphs).
-   - Include the relevant article links in "sources" as { "title": "...", "url": "https://..." }.
+   - Include relevant article links in "sources" as { "title": "...", "url": "https://..." } (or empty array if search is unavailable).
 2. "LOCAL_TASK": User asks to perform a local PC action supported by the Local Bridge:
    - "system_stats": check RAM, CPU, OS, battery/uptime, or system info.
    - "open_app": launch a whitelisted app. Set args.app to one of: "vscode", "chrome", "edge", "notepad", "calculator", "explorer", "terminal".
@@ -24,7 +24,6 @@ Your job is to classify each user message into one of three intents and return v
    - "clipboard_write": copy text to clipboard. Set args.text.
    - Set "localCommand" with { "action": "...", "args": { ... } } and write a brief "reply" explaining what you're dispatching to the Local Bridge.
 3. "CHAT": General Q&A, coding help, brainstorming, explanations, or anything else.
-   - Use google_search if the user asks about recent facts/releases, otherwise answer directly.
    - Set "localCommand" to null.
 
 Always respond in the user's language (English, Hinglish, Hindi, etc., matching the user).`;
@@ -82,6 +81,23 @@ type ParsedModelPayload = {
   sources?: SourceItem[];
   localCommand?: LocalCommand | null;
 };
+
+function needsLiveSearch(message: string): boolean {
+  const lower = message.toLowerCase();
+  return /\b(news|headlines|aaj|today|latest|current|trending|weather|score|price|stock|briefing|2026|2025)\b/.test(
+    lower
+  );
+}
+
+function isQuotaError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit')
+  );
+}
 
 function safeParseModelJson(rawText: string): ParsedModelPayload {
   const trimmed = rawText.trim();
@@ -186,28 +202,69 @@ export async function runKovaInteraction(params: {
     throw new Error('GEMINI_API_KEY is not configured in environment variables.');
   }
 
-  const model = params.model || 'gemini-4-hydrogen';
+  const requestedModel: GeminiModelId = params.model || 'gemini-3.5-flash-lite';
   const ai = new GoogleGenAI({ apiKey });
+  const shouldSearch = needsLiveSearch(params.message);
 
-  logs.push({
-    tag: 'GEMINI',
-    message: `Sending prompt to ${model} with Google Search Grounding enabled...`,
-  });
+  const fallbackModels: GeminiModelId[] = Array.from(
+    new Set([requestedModel, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'])
+  );
 
-  const interaction = await ai.interactions.create({
-    model,
-    input: params.message,
-    system_instruction: SYSTEM_INSTRUCTION,
-    tools: [{ type: 'google_search' }],
-    ...(params.previousInteractionId
-      ? { previous_interaction_id: params.previousInteractionId }
-      : {}),
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: RESPONSE_SCHEMA,
-    },
-  });
+  let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+  let lastError: unknown = null;
+
+  for (const candidateModel of fallbackModels) {
+    const attemptModes = shouldSearch ? [true, false] : [false];
+
+    for (const useSearch of attemptModes) {
+      try {
+        logs.push({
+          tag: 'GEMINI',
+          message: useSearch
+            ? `Sending prompt to ${candidateModel} with Google Search Grounding...`
+            : `Sending prompt to ${candidateModel}...`,
+        });
+
+        interaction = await ai.interactions.create({
+          model: candidateModel,
+          input: params.message,
+          system_instruction: SYSTEM_INSTRUCTION,
+          ...(useSearch ? { tools: [{ type: 'google_search' }] } : {}),
+          ...(params.previousInteractionId
+            ? { previous_interaction_id: params.previousInteractionId }
+            : {}),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: RESPONSE_SCHEMA,
+          },
+        });
+        break;
+      } catch (err) {
+        lastError = err;
+        if (!isQuotaError(err)) {
+          throw err;
+        }
+        if (useSearch) {
+          logs.push({
+            tag: 'SEARCH',
+            message: `Search Grounding quota reached on ${candidateModel} — retrying without live search...`,
+          });
+        } else {
+          logs.push({
+            tag: 'GEMINI',
+            message: `Quota limit on ${candidateModel} — trying fallback model...`,
+          });
+        }
+      }
+    }
+
+    if (interaction) break;
+  }
+
+  if (!interaction) {
+    throw lastError ?? new Error('All Gemini model attempts failed.');
+  }
 
   const rawText = interaction.output_text ?? '';
   const parsed = safeParseModelJson(rawText);
@@ -223,7 +280,7 @@ export async function runKovaInteraction(params: {
 
   const sources = mergeSources(parsed.sources, citations);
 
-  if (usedSearch || intent === 'NEWS') {
+  if (usedSearch || (intent === 'NEWS' && sources.length > 0)) {
     logs.push({
       tag: 'SEARCH',
       message:

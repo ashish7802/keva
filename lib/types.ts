@@ -1,16 +1,18 @@
 export type IntentType = 'CHAT' | 'NEWS' | 'LOCAL_TASK';
 
 export type GeminiModelId =
+  | 'gemini-3.5-flash-lite'
+  | 'gemini-3.1-flash-lite'
   | 'gemini-4-hydrogen'
   | 'gemini-4-argon'
-  | 'gemini-4-neon'
-  | 'gemini-3.5-flash-lite';
+  | 'gemini-4-neon';
 
 export const GEMINI_MODELS: { id: GeminiModelId; label: string; badge: string }[] = [
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', badge: 'Fast / Free-Tier' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', badge: 'Lite' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', badge: 'Balanced' },
   { id: 'gemini-4-argon', label: 'Gemini 4 Argon', badge: 'Fast' },
   { id: 'gemini-4-neon', label: 'Gemini 4 Neon', badge: 'Frontier' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', badge: 'Lite' },
 ];
 
 export type SourceItem = {

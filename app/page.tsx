@@ -45,13 +45,19 @@ function deriveSessionTitle(text: string): string {
 }
 
 export default function HomePage() {
-  const [model, setModel] = useState<GeminiModelId>('gemini-4-hydrogen');
+  const [model, setModel] = useState<GeminiModelId>('gemini-3.5-flash-lite');
   const [settings, setSettings] = useState<KovaSettings>(DEFAULT_SETTINGS);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [bridgeStatus, setBridgeStatus] =
     useState<LocalBridgeStatus>('checking');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    if (window.innerWidth >= 1024) {
+      setSidebarOpen(true);
+    }
+  }, []);
   const [terminalOpen, setTerminalOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'chat' | 'terminal'>('chat');
