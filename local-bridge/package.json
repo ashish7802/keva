@@ -1,0 +1,9 @@
+{
+  "name": "kova-local-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional lightweight local bridge for Kova AI Assistant",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
