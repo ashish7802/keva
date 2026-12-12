@@ -1,0 +1,10 @@
+{
+  "name": "Kova — AI Command & Educator Workspace",
+  "description": "Hybrid AI Command Center and Teacher Studio powered by Gemini Search Grounding, interactive classroom builders, and Live Execution Terminal.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

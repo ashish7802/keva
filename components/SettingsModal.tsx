@@ -2,7 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Settings, X } from 'lucide-react';
-import type { KovaSettings } from '@/lib/types';
+import type {
+  GradeLevel,
+  KovaSettings,
+  TeachingLanguage,
+  ThemeMode,
+} from '@/lib/types';
 
 type SettingsModalProps = {
   open: boolean;
@@ -15,12 +20,22 @@ const SUGGESTED_TOPICS = [
   'Tech',
   'AI',
   'India',
+  'Education',
+  'Science',
   'Finance',
   'Startups',
-  'Science',
-  'Gaming',
   'World',
 ];
+
+const GRADE_OPTIONS: GradeLevel[] = [
+  'Grade 1-5 (Elementary)',
+  'Grade 6-8 (Middle School)',
+  'Grade 9-10',
+  'Grade 11-12 (Senior Secondary)',
+  'College / University',
+];
+
+const LANGUAGE_OPTIONS: TeachingLanguage[] = ['English', 'Hinglish', 'Hindi'];
 
 export function SettingsModal({
   open,
@@ -29,15 +44,6 @@ export function SettingsModal({
   onSave,
 }: SettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [bridgeUrl, setBridgeUrl] = useState(settings.bridgeUrl);
-  const [autoOpenTabs, setAutoOpenTabs] = useState(settings.autoOpenTabs);
-  const [newsTopics, setNewsTopics] = useState<string[]>(settings.newsTopics);
-
-  useEffect(() => {
-    setBridgeUrl(settings.bridgeUrl);
-    setAutoOpenTabs(settings.autoOpenTabs);
-    setNewsTopics(settings.newsTopics);
-  }, [settings, open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -50,6 +56,42 @@ export function SettingsModal({
     }
   }, [open]);
 
+  return (
+    <dialog
+      ref={dialogRef}
+      onCancel={onClose}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
+      className="m-auto w-[92vw] max-w-md rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/50 backdrop:backdrop-blur-[2px] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+    >
+      {open && (
+        <SettingsModalContent
+          settings={settings}
+          onClose={onClose}
+          onSave={onSave}
+        />
+      )}
+    </dialog>
+  );
+}
+
+function SettingsModalContent({
+  settings,
+  onClose,
+  onSave,
+}: Omit<SettingsModalProps, 'open'>) {
+  const [bridgeUrl, setBridgeUrl] = useState(settings.bridgeUrl);
+  const [autoOpenTabs, setAutoOpenTabs] = useState(settings.autoOpenTabs);
+  const [newsTopics, setNewsTopics] = useState<string[]>(settings.newsTopics);
+  const [theme, setTheme] = useState<ThemeMode>(settings.theme);
+  const [defaultGradeLevel, setDefaultGradeLevel] = useState<GradeLevel>(
+    settings.defaultGradeLevel
+  );
+  const [defaultLanguage, setDefaultLanguage] = useState<TeachingLanguage>(
+    settings.defaultLanguage
+  );
+
   function toggleTopic(topic: string) {
     setNewsTopics((prev) =>
       prev.includes(topic) ? prev.filter((t) => t !== topic) : [...prev, topic]
@@ -58,51 +100,116 @@ export function SettingsModal({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const cleanedUrl = bridgeUrl.trim().replace(/\/+$/, '') || 'http://localhost:4000';
+    const cleanedUrl =
+      bridgeUrl.trim().replace(/\/+$/, '') || 'http://localhost:4000';
     onSave({
       bridgeUrl: cleanedUrl,
       autoOpenTabs,
       newsTopics: newsTopics.length > 0 ? newsTopics : ['Tech', 'AI'],
+      theme,
+      defaultGradeLevel,
+      defaultLanguage,
     });
     onClose();
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      onCancel={onClose}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onClose();
-      }}
-      className="m-auto w-[92vw] max-w-md rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 shadow-2xl backdrop:bg-zinc-950/40 backdrop:backdrop-blur-[2px]"
-    >
-      <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4">
+    <>
+      <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
         <div className="flex items-center gap-2">
-          <Settings className="h-4 w-4 text-zinc-700" />
-          <h2 className="text-sm font-semibold text-zinc-900">
-            Kova Settings
+          <Settings className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+          <h2 className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+            Workspace Settings
           </h2>
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close settings"
-          className="rounded-lg p-1 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700"
+          className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-5 p-5">
+        {/* Theme Appearance */}
+        <div>
+          <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Appearance
+          </span>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {(['light', 'dark'] as ThemeMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setTheme(mode)}
+                className={`rounded-xl border px-3 py-2 text-xs font-medium capitalize transition ${
+                  theme === mode
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {mode} Mode
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Teacher Studio Defaults */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="settings-grade"
+              className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+            >
+              Default Grade Level
+            </label>
+            <select
+              id="settings-grade"
+              value={defaultGradeLevel}
+              onChange={(e) =>
+                setDefaultGradeLevel(e.target.value as GradeLevel)
+              }
+              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              {GRADE_OPTIONS.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label
+              htmlFor="settings-lang"
+              className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+            >
+              Teaching Language
+            </label>
+            <select
+              id="settings-lang"
+              value={defaultLanguage}
+              onChange={(e) =>
+                setDefaultLanguage(e.target.value as TeachingLanguage)
+              }
+              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              {LANGUAGE_OPTIONS.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         {/* Default News Topics */}
         <div>
-          <label className="block text-xs font-semibold text-zinc-800">
+          <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
             Default News Briefing Topics
-          </label>
-          <p className="mt-0.5 text-[11px] text-zinc-500">
-            Used for the Daily News Briefing quick action and /news command.
-          </p>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
+          </span>
+          <div className="mt-2 flex flex-wrap gap-1.5">
             {SUGGESTED_TOPICS.map((topic) => {
               const active = newsTopics.includes(topic);
               return (
@@ -110,10 +217,10 @@ export function SettingsModal({
                   key={topic}
                   type="button"
                   onClick={() => toggleTopic(topic)}
-                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                     active
-                      ? 'border-zinc-900 bg-zinc-900 text-white'
-                      : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100'
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
                   }`}
                 >
                   {topic}
@@ -127,40 +234,38 @@ export function SettingsModal({
         <div>
           <label
             htmlFor="bridge-url-input"
-            className="block text-xs font-semibold text-zinc-800"
+            className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
           >
             Local Bridge URL
           </label>
-          <p className="mt-0.5 text-[11px] text-zinc-500">
-            Address where <code className="font-mono">local-bridge/server.js</code> listens.
-          </p>
           <input
             id="bridge-url-input"
             type="url"
             value={bridgeUrl}
             onChange={(e) => setBridgeUrl(e.target.value)}
             placeholder="http://localhost:4000"
-            className="mt-2 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-900 outline-none transition focus:border-zinc-900 focus:bg-white"
+            className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           />
         </div>
 
         {/* Auto-Open Tabs */}
-        <div className="flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5">
+        <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
           <div>
-            <p className="text-xs font-semibold text-zinc-800">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
               Auto-open news tabs
             </p>
-            <p className="text-[11px] text-zinc-500">
-              Automatically open top verified URLs on news queries
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Open top verified URLs automatically on news queries
             </p>
           </div>
           <button
             type="button"
             role="switch"
             aria-checked={autoOpenTabs}
+            aria-label="Toggle auto-open news tabs"
             onClick={() => setAutoOpenTabs((v) => !v)}
             className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-              autoOpenTabs ? 'bg-zinc-900' : 'bg-zinc-300'
+              autoOpenTabs ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
             }`}
           >
             <span
@@ -171,22 +276,22 @@ export function SettingsModal({
           </button>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-3">
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50"
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="rounded-xl bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800"
+            className="rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700"
           >
             Save Settings
           </button>
         </div>
       </form>
-    </dialog>
+    </>
   );
 }

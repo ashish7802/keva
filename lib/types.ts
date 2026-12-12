@@ -1,18 +1,26 @@
-export type IntentType = 'CHAT' | 'NEWS' | 'LOCAL_TASK';
+export type IntentType = 'CHAT' | 'NEWS' | 'LOCAL_TASK' | 'TEACHER';
 
-export type GeminiModelId =
-  | 'gemini-3.5-flash-lite'
-  | 'gemini-3.1-flash-lite'
-  | 'gemini-4-hydrogen'
-  | 'gemini-4-argon'
-  | 'gemini-4-neon';
+export type AssistantPersona = 'general' | 'teacher' | 'coder' | 'research';
 
-export const GEMINI_MODELS: { id: GeminiModelId; label: string; badge: string }[] = [
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', badge: 'Fast / Free-Tier' },
-  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', badge: 'Lite' },
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', badge: 'Balanced' },
-  { id: 'gemini-4-argon', label: 'Gemini 4 Argon', badge: 'Fast' },
-  { id: 'gemini-4-neon', label: 'Gemini 4 Neon', badge: 'Frontier' },
+export type WorkspaceTab = 'chat' | 'teacher';
+
+export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
+
+export const GEMINI_MODELS: {
+  id: GeminiModelId;
+  label: string;
+  note: string;
+}[] = [
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen',
+    note: 'Balanced & Smart',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite',
+    note: 'Ultra-Fast',
+  },
 ];
 
 export type SourceItem = {
@@ -39,6 +47,7 @@ export type LogTag =
   | 'SEARCH'
   | 'BROWSER'
   | 'LOCAL'
+  | 'TEACHER'
   | 'INFO'
   | 'DONE'
   | 'ERROR';
@@ -80,16 +89,23 @@ export type LocalBridgeResult = {
 export type ApiErrorCode =
   | 'MISSING_API_KEY'
   | 'INVALID_API_KEY'
+  | 'PERMISSION_DENIED'
+  | 'MODEL_NOT_FOUND'
   | 'RATE_LIMIT'
   | 'BAD_REQUEST'
   | 'API_ERROR';
+
+export type ChatHistoryTurn = {
+  role: 'user' | 'assistant';
+  content: string;
+};
 
 export type ChatApiResponse = {
   reply: string;
   sources: SourceItem[];
   intent: IntentType;
   localCommand: LocalCommand | null;
-  interactionId?: string;
+  modelUsed: GeminiModelId;
   durationMs: number;
   logs: LogEntryInput[];
 };
@@ -99,9 +115,12 @@ export type ChatMessage = {
   role: 'user' | 'assistant';
   content: string;
   intent?: IntentType;
+  persona?: AssistantPersona;
+  modelUsed?: GeminiModelId;
   sources?: SourceItem[];
   localCommand?: LocalCommand | null;
   localResult?: LocalBridgeResult | null;
+  pinned?: boolean;
   timestamp: string;
   durationMs?: number;
   errorCode?: ApiErrorCode;
@@ -113,17 +132,143 @@ export type ChatSession = {
   createdAt: string;
   updatedAt: string;
   messages: ChatMessage[];
-  previousInteractionId?: string;
 };
+
+export type ThemeMode = 'light' | 'dark';
 
 export type KovaSettings = {
   newsTopics: string[];
   bridgeUrl: string;
   autoOpenTabs: boolean;
+  theme: ThemeMode;
+  defaultGradeLevel: GradeLevel;
+  defaultLanguage: TeachingLanguage;
 };
 
 export const DEFAULT_SETTINGS: KovaSettings = {
-  newsTopics: ['Tech', 'AI', 'India', 'Finance'],
+  newsTopics: ['Tech', 'AI', 'India', 'Education'],
   bridgeUrl: 'http://localhost:4000',
   autoOpenTabs: false,
+  theme: 'light',
+  defaultGradeLevel: 'Grade 9-10',
+  defaultLanguage: 'English',
+};
+
+/* ---------------- Teacher Studio Types ---------------- */
+
+export type TeacherToolType =
+  | 'lesson_plan'
+  | 'quiz'
+  | 'rubric'
+  | 'grade'
+  | 'explainer';
+
+export type GradeLevel =
+  | 'Grade 1-5 (Elementary)'
+  | 'Grade 6-8 (Middle School)'
+  | 'Grade 9-10'
+  | 'Grade 11-12 (Senior Secondary)'
+  | 'College / University';
+
+export type TeachingLanguage = 'English' | 'Hinglish' | 'Hindi';
+
+export type LessonPlanData = {
+  title: string;
+  subject: string;
+  gradeLevel: string;
+  durationMinutes: number;
+  summary: string;
+  objectives: string[];
+  materialsNeeded: string[];
+  warmUpHook: string;
+  timeline: {
+    phase: string;
+    minutes: number;
+    teacherAction: string;
+    studentActivity: string;
+  }[];
+  differentiation: {
+    support: string;
+    extension: string;
+  };
+  exitTicket: string[];
+};
+
+export type QuizQuestion = {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  bloomLevel: string;
+};
+
+export type QuizData = {
+  title: string;
+  topic: string;
+  gradeLevel: string;
+  difficulty: string;
+  instructions: string;
+  questions: QuizQuestion[];
+};
+
+export type RubricCriterion = {
+  name: string;
+  weightPoints: number;
+  exemplary: string;
+  proficient: string;
+  developing: string;
+  beginning: string;
+};
+
+export type RubricData = {
+  title: string;
+  gradeLevel: string;
+  totalPoints: number;
+  overview: string;
+  criteria: RubricCriterion[];
+};
+
+export type GradeEvaluationData = {
+  scoreAwarded: number;
+  maxMarks: number;
+  percentage: number;
+  gradeLabel: string;
+  strengths: string[];
+  improvements: string[];
+  modelAnswer: string;
+  teacherComment: string;
+};
+
+export type ConceptExplainerData = {
+  topic: string;
+  gradeLevel: string;
+  analogyStyle: string;
+  coreIdea: string;
+  realWorldAnalogy: string;
+  stepByStep: string[];
+  keyTerms: { term: string; definition: string }[];
+  commonMisconceptions: string[];
+  checkQuestions: string[];
+};
+
+export type TeacherArtifactPayload =
+  | { tool: 'lesson_plan'; data: LessonPlanData }
+  | { tool: 'quiz'; data: QuizData }
+  | { tool: 'rubric'; data: RubricData }
+  | { tool: 'grade'; data: GradeEvaluationData }
+  | { tool: 'explainer'; data: ConceptExplainerData };
+
+export type SavedTeacherArtifact = TeacherArtifactPayload & {
+  id: string;
+  title: string;
+  createdAt: string;
+  modelUsed?: GeminiModelId;
+  durationMs?: number;
+};
+
+export type TeacherApiResponse = TeacherArtifactPayload & {
+  modelUsed: GeminiModelId;
+  durationMs: number;
+  logs: LogEntryInput[];
 };

@@ -6,11 +6,18 @@ import { LiveTerminal } from '@/components/LiveTerminal';
 import { SettingsModal } from '@/components/SettingsModal';
 import { Sidebar } from '@/components/Sidebar';
 import { StatusHeader } from '@/components/StatusHeader';
+import { TeacherStudio } from '@/components/TeacherStudio';
+import {
+  SAMPLE_TEACHER_ARTIFACTS,
+  formatSessionToMarkdown,
+} from '@/lib/kova-logic';
 import { kovaLogger } from '@/lib/logger';
 import {
   DEFAULT_SETTINGS,
   type ApiErrorCode,
+  type AssistantPersona,
   type ChatApiResponse,
+  type ChatHistoryTurn,
   type ChatMessage,
   type ChatSession,
   type GeminiModelId,
@@ -19,11 +26,13 @@ import {
   type LocalBridgeStatus,
   type LocalCommand,
   type LogEntry,
-  type SourceItem,
+  type SavedTeacherArtifact,
+  type WorkspaceTab,
 } from '@/lib/types';
 
-const SESSIONS_STORAGE_KEY = 'kova_sessions_v2';
-const SETTINGS_STORAGE_KEY = 'kova_settings_v2';
+const SESSIONS_STORAGE_KEY = 'kova_sessions_v3';
+const SETTINGS_STORAGE_KEY = 'kova_settings_v3';
+const TEACHER_LIBRARY_KEY = 'kova_teacher_library_v1';
 
 function createEmptySession(): ChatSession {
   const now = new Date().toISOString();
@@ -41,27 +50,31 @@ function createEmptySession(): ChatSession {
 
 function deriveSessionTitle(text: string): string {
   const clean = text.trim().replace(/\s+/g, ' ');
-  return clean.length > 36 ? `${clean.slice(0, 36)}...` : clean || 'New Chat';
+  return clean.length > 38 ? `${clean.slice(0, 38)}...` : clean || 'New Chat';
 }
 
 export default function HomePage() {
-  const [model, setModel] = useState<GeminiModelId>('gemini-3.5-flash-lite');
+  const [workspace, setWorkspace] = useState<WorkspaceTab>('chat');
+  const [persona, setPersona] = useState<AssistantPersona>('general');
+  const [model, setModel] = useState<GeminiModelId>('gemini-4-hydrogen');
+  const [forceSearch, setForceSearch] = useState(false);
   const [settings, setSettings] = useState<KovaSettings>(DEFAULT_SETTINGS);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
+  const [teacherArtifacts, setTeacherArtifacts] = useState<
+    SavedTeacherArtifact[]
+  >(SAMPLE_TEACHER_ARTIFACTS);
+  const [activeArtifactId, setActiveArtifactId] = useState<string>(
+    SAMPLE_TEACHER_ARTIFACTS[0].id
+  );
   const [bridgeStatus, setBridgeStatus] =
     useState<LocalBridgeStatus>('checking');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  useEffect(() => {
-    if (window.innerWidth >= 1024) {
-      setSidebarOpen(true);
-    }
-  }, []);
   const [terminalOpen, setTerminalOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'chat' | 'terminal'>('chat');
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [latencies, setLatencies] = useState<number[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [apiKeyError, setApiKeyError] = useState<{
     code: ApiErrorCode;
@@ -72,40 +85,83 @@ export default function HomePage() {
   const lastBridgeStatusRef = useRef<LocalBridgeStatus | null>(null);
   const hydratedRef = useRef(false);
 
-  // Hydrate sessions & settings from localStorage
+  // Sync sidebar drawer state with desktop breakpoint
   useEffect(() => {
-    try {
-      const savedSettings = localStorage.getItem(SETTINGS_STORAGE_KEY);
-      if (savedSettings) {
-        const parsed = JSON.parse(savedSettings) as Partial<KovaSettings>;
-        setSettings({
-          newsTopics: parsed.newsTopics?.length
-            ? parsed.newsTopics
-            : DEFAULT_SETTINGS.newsTopics,
-          bridgeUrl: parsed.bridgeUrl || DEFAULT_SETTINGS.bridgeUrl,
-          autoOpenTabs: Boolean(parsed.autoOpenTabs),
-        });
-      }
-
-      const savedSessions = localStorage.getItem(SESSIONS_STORAGE_KEY);
-      if (savedSessions) {
-        const parsed = JSON.parse(savedSessions) as ChatSession[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setSessions(parsed);
-          setActiveSessionId(parsed[0].id);
-          hydratedRef.current = true;
-          return;
-        }
-      }
-    } catch {
-      // Ignore malformed localStorage
-    }
-
-    const fallback = createEmptySession();
-    setSessions([fallback]);
-    setActiveSessionId(fallback.id);
-    hydratedRef.current = true;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const frame = window.requestAnimationFrame(() => {
+      setSidebarOpen(mq.matches);
+    });
+    const handleChange = (e: MediaQueryListEvent) => {
+      setSidebarOpen(e.matches);
+    };
+    mq.addEventListener('change', handleChange);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      mq.removeEventListener('change', handleChange);
+    };
   }, []);
+
+  // Hydrate persisted state from localStorage
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        const savedSettings = localStorage.getItem(SETTINGS_STORAGE_KEY);
+        if (savedSettings) {
+          const parsed = JSON.parse(savedSettings) as Partial<KovaSettings>;
+          setSettings({
+            newsTopics: parsed.newsTopics?.length
+              ? parsed.newsTopics
+              : DEFAULT_SETTINGS.newsTopics,
+            bridgeUrl: parsed.bridgeUrl || DEFAULT_SETTINGS.bridgeUrl,
+            autoOpenTabs: Boolean(parsed.autoOpenTabs),
+            theme: parsed.theme === 'dark' ? 'dark' : 'light',
+            defaultGradeLevel:
+              parsed.defaultGradeLevel || DEFAULT_SETTINGS.defaultGradeLevel,
+            defaultLanguage:
+              parsed.defaultLanguage || DEFAULT_SETTINGS.defaultLanguage,
+          });
+        }
+
+        const savedLibrary = localStorage.getItem(TEACHER_LIBRARY_KEY);
+        if (savedLibrary) {
+          const parsedLib = JSON.parse(savedLibrary) as SavedTeacherArtifact[];
+          if (Array.isArray(parsedLib) && parsedLib.length > 0) {
+            setTeacherArtifacts(parsedLib);
+            setActiveArtifactId(parsedLib[0].id);
+          }
+        }
+
+        const savedSessions = localStorage.getItem(SESSIONS_STORAGE_KEY);
+        if (savedSessions) {
+          const parsed = JSON.parse(savedSessions) as ChatSession[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setSessions(parsed);
+            setActiveSessionId(parsed[0].id);
+            hydratedRef.current = true;
+            return;
+          }
+        }
+      } catch {
+        // Ignore malformed localStorage
+      }
+
+      const fallback = createEmptySession();
+      setSessions([fallback]);
+      setActiveSessionId(fallback.id);
+      hydratedRef.current = true;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  // Sync dark mode class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings.theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [settings.theme]);
 
   // Persist sessions
   useEffect(() => {
@@ -127,6 +183,19 @@ export default function HomePage() {
     }
   }, [settings]);
 
+  // Persist Teacher Studio library
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    try {
+      localStorage.setItem(
+        TEACHER_LIBRARY_KEY,
+        JSON.stringify(teacherArtifacts)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [teacherArtifacts]);
+
   // Subscribe to live terminal logger
   useEffect(() => {
     const unsubscribe = kovaLogger.subscribe((entry) => {
@@ -135,18 +204,21 @@ export default function HomePage() {
 
     if (!initializedRef.current) {
       initializedRef.current = true;
-      kovaLogger.emit('SYSTEM', 'Kova Command Center initialized');
+      kovaLogger.emit(
+        'SYSTEM',
+        'Kova Command & Educator Workspace initialized'
+      );
     }
 
     return unsubscribe;
   }, []);
 
-  // Poll Local Bridge health — ONLY log on initial mount or actual state transition
+  // Poll Local Bridge health
   const checkBridgeHealth = useCallback(
     async (manualTrigger = false) => {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 1800);
+        const timeout = setTimeout(() => controller.abort(), 1600);
         const res = await fetch(`${settings.bridgeUrl}/health`, {
           signal: controller.signal,
         });
@@ -188,12 +260,12 @@ export default function HomePage() {
     [settings.bridgeUrl]
   );
 
+  // Check Local Bridge once on mount (re-check on manual refresh or local command)
   useEffect(() => {
-    void checkBridgeHealth(false);
-    const interval = setInterval(() => {
+    const timer = window.setTimeout(() => {
       void checkBridgeHealth(false);
-    }, 15000);
-    return () => clearInterval(interval);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [checkBridgeHealth]);
 
   // Global keyboard shortcuts: Ctrl/Cmd+K (focus input), Ctrl/Cmd+B (sidebar), Ctrl/Cmd+J (terminal)
@@ -203,6 +275,7 @@ export default function HomePage() {
       const key = e.key.toLowerCase();
       if (key === 'k') {
         e.preventDefault();
+        setWorkspace('chat');
         setMobileView('chat');
         window.dispatchEvent(new CustomEvent('kova:focus-input'));
       } else if (key === 'b') {
@@ -219,28 +292,6 @@ export default function HomePage() {
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
-
-  const openSourcesInTabs = useCallback((sources: SourceItem[]) => {
-    if (sources.length === 0) return;
-    const toOpen = sources.slice(0, 5);
-    kovaLogger.emit(
-      'BROWSER',
-      `Opening ${toOpen.length} source tab(s) via window.open...`
-    );
-
-    let blocked = 0;
-    for (const src of toOpen) {
-      const win = window.open(src.url, '_blank', 'noopener,noreferrer');
-      if (!win) blocked += 1;
-    }
-
-    if (blocked > 0) {
-      kovaLogger.emit(
-        'ERROR',
-        `Popup blocker prevented ${blocked} tab(s). Click source cards manually.`
-      );
-    }
-  }, []);
 
   const executeLocalCommand = useCallback(
     async (command: LocalCommand): Promise<LocalBridgeResult> => {
@@ -270,13 +321,14 @@ export default function HomePage() {
         setBridgeStatus('offline');
         lastBridgeStatusRef.current = 'offline';
         kovaLogger.emit(
-          'ERROR',
-          `Local Bridge unreachable at ${settings.bridgeUrl} — running in Cloud Mode.`
+          'INFO',
+          `Local Bridge unreachable at ${settings.bridgeUrl} — start local-bridge/server.js for PC actions.`
         );
         return {
           ok: false,
           action: command.action,
-          summary: `Local Bridge is offline. Start \`node local-bridge/server.js\` to run local tasks.`,
+          summary:
+            'Local Bridge is offline. Start `node local-bridge/server.js` on your PC to run local tasks.',
         };
       }
     },
@@ -284,15 +336,27 @@ export default function HomePage() {
   );
 
   const handleSendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, attachedContext?: string) => {
       if (!activeSession) return;
+
+      const composedPrompt = attachedContext
+        ? `${text}\n\n---\nAttached Context:\n${attachedContext}`
+        : text;
 
       const userMsg: ChatMessage = {
         id: `${Date.now()}-user`,
         role: 'user',
-        content: text,
+        content: composedPrompt,
         timestamp: new Date().toTimeString().slice(0, 8),
       };
+
+      const history: ChatHistoryTurn[] = activeSession.messages
+        .filter((m) => !m.errorCode)
+        .slice(-10)
+        .map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
 
       const targetSessionId = activeSession.id;
       setSessions((prev) =>
@@ -309,16 +373,21 @@ export default function HomePage() {
       );
 
       setIsLoading(true);
-      kovaLogger.emit('INFO', `User prompt received (${text.length} chars)`);
+      kovaLogger.emit(
+        'INFO',
+        `Prompt dispatched (${composedPrompt.length} chars · ${persona} mode)`
+      );
 
       try {
         const res = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            message: text,
+            message: composedPrompt,
             model,
-            previousInteractionId: activeSession.previousInteractionId,
+            persona,
+            history,
+            forceSearch,
           }),
         });
 
@@ -331,7 +400,11 @@ export default function HomePage() {
           const code: ApiErrorCode = data.errorCode || 'API_ERROR';
           const friendly =
             data.error || `Request failed with status ${res.status}.`;
-          if (code === 'MISSING_API_KEY' || code === 'INVALID_API_KEY') {
+          if (
+            code === 'MISSING_API_KEY' ||
+            code === 'INVALID_API_KEY' ||
+            code === 'PERMISSION_DENIED'
+          ) {
             setApiKeyError({ code, message: friendly });
           }
           kovaLogger.emit('ERROR', friendly);
@@ -367,19 +440,13 @@ export default function HomePage() {
           localResult = await executeLocalCommand(data.localCommand);
         }
 
-        if (
-          data.intent === 'NEWS' &&
-          data.sources.length > 0 &&
-          settings.autoOpenTabs
-        ) {
-          openSourcesInTabs(data.sources);
-        }
-
         const assistantMsg: ChatMessage = {
           id: `${Date.now()}-assistant`,
           role: 'assistant',
           content: data.reply,
           intent: data.intent,
+          persona,
+          modelUsed: data.modelUsed,
           sources: data.sources,
           localCommand: data.localCommand,
           localResult,
@@ -393,17 +460,16 @@ export default function HomePage() {
               ? {
                   ...s,
                   updatedAt: new Date().toISOString(),
-                  previousInteractionId:
-                    data.interactionId ?? s.previousInteractionId,
                   messages: [...s.messages, assistantMsg],
                 }
               : s
           )
         );
 
+        setLatencies((prev) => [...prev, data.durationMs]);
         kovaLogger.emit(
           'DONE',
-          `Response rendered in ${(data.durationMs / 1000).toFixed(2)}s`
+          `Response rendered in ${(data.durationMs / 1000).toFixed(2)}s (${data.modelUsed})`
         );
       } catch (err) {
         const errorText =
@@ -434,21 +500,16 @@ export default function HomePage() {
         setIsLoading(false);
       }
     },
-    [
-      activeSession,
-      executeLocalCommand,
-      model,
-      openSourcesInTabs,
-      settings.autoOpenTabs,
-    ]
+    [activeSession, executeLocalCommand, forceSearch, model, persona]
   );
 
   const handleNewChat = useCallback(() => {
     const next = createEmptySession();
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
+    setWorkspace('chat');
     setMobileView('chat');
-    kovaLogger.emit('SYSTEM', 'Started a new chat session');
+    kovaLogger.emit('SYSTEM', 'Started a new conversation');
   }, []);
 
   const handleDeleteSession = useCallback(
@@ -469,8 +530,53 @@ export default function HomePage() {
     [activeSessionId]
   );
 
+  const handleExportSession = useCallback((session: ChatSession) => {
+    const md = formatSessionToMarkdown(session);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const slug = session.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${slug || 'kova-chat'}.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    kovaLogger.emit('SYSTEM', `Exported chat "${session.title}" as Markdown`);
+  }, []);
+
+  const handleTogglePinMessage = useCallback(
+    (messageId: string) => {
+      if (!activeSession) return;
+      const targetSessionId = activeSession.id;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                messages: s.messages.map((m) =>
+                  m.id === messageId ? { ...m, pinned: !m.pinned } : m
+                ),
+              }
+            : s
+        )
+      );
+    },
+    [activeSession]
+  );
+
   const handleQuickAction = useCallback(
     (action: 'news' | 'stats' | 'notes' | 'clear_terminal') => {
+      if (action === 'clear_terminal') {
+        setLogs([]);
+        kovaLogger.emit('SYSTEM', 'Terminal cleared');
+        return;
+      }
+
+      setWorkspace('chat');
       setMobileView('chat');
       switch (action) {
         case 'news':
@@ -483,10 +589,6 @@ export default function HomePage() {
           break;
         case 'notes':
           void handleSendMessage('List my saved notes in KovaNotes');
-          break;
-        case 'clear_terminal':
-          setLogs([]);
-          kovaLogger.emit('SYSTEM', 'Terminal cleared');
           break;
       }
     },
@@ -507,8 +609,27 @@ export default function HomePage() {
       if (cmd === 'help') {
         kovaLogger.emit(
           'SYSTEM',
-          'Available commands: health | stats | clear | help'
+          'Available commands: api-test | health | stats | clear | help'
         );
+        return;
+      }
+
+      if (cmd === 'api-test') {
+        try {
+          const res = await fetch('/api/health');
+          const info = (await res.json()) as {
+            ok?: boolean;
+            apiConfigured?: boolean;
+          };
+          kovaLogger.emit(
+            info.apiConfigured ? 'DONE' : 'ERROR',
+            info.apiConfigured
+              ? `Gemini API health check OK (Active model: ${model})`
+              : 'GEMINI_API_KEY is not configured on the server.'
+          );
+        } catch {
+          kovaLogger.emit('ERROR', 'Failed to reach /api/health endpoint.');
+        }
         return;
       }
 
@@ -530,37 +651,63 @@ export default function HomePage() {
         `Unknown terminal command "${cmd}". Type "help" for available commands.`
       );
     },
-    [checkBridgeHealth, executeLocalCommand]
+    [checkBridgeHealth, executeLocalCommand, model]
   );
 
+  const avgLatencyMs =
+    latencies.length > 0
+      ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+      : null;
+
   return (
-    <div className="flex h-dvh overflow-hidden bg-[#FAFAFA]">
+    <div className="flex h-dvh overflow-hidden bg-[#F5F6F8] dark:bg-[#0B0F17]">
       {/* Left Collapsible Sidebar */}
       <Sidebar
         open={sidebarOpen}
         sessions={sessions}
         activeSessionId={activeSession?.id ?? ''}
+        bridgeStatus={bridgeStatus}
+        onRefreshBridge={() => void checkBridgeHealth(true)}
         onSelectSession={(id) => {
           setActiveSessionId(id);
+          setWorkspace('chat');
           setMobileView('chat');
         }}
         onNewChat={handleNewChat}
         onDeleteSession={handleDeleteSession}
+        onExportSession={handleExportSession}
+        onOpenTeacherStudio={() => {
+          setWorkspace('teacher');
+          setTerminalOpen(false);
+          setMobileView('chat');
+        }}
         onQuickAction={handleQuickAction}
         onOpenSettings={() => setSettingsOpen(true)}
         onCloseMobile={() => setSidebarOpen(false)}
       />
 
-      {/* Right Main Area: Header + Center Chat + Collapsible Terminal */}
+      {/* Main Column: Header + Active Workspace + Collapsible Execution Terminal */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <StatusHeader
+          workspace={workspace}
+          onWorkspaceChange={(tab) => {
+            setWorkspace(tab);
+            if (tab === 'teacher') {
+              setTerminalOpen(false);
+            }
+          }}
           model={model}
           onModelChange={(nextModel) => {
             setModel(nextModel);
             kovaLogger.emit('SYSTEM', `Switched model to ${nextModel}`);
           }}
-          bridgeStatus={bridgeStatus}
-          onRefreshBridge={() => void checkBridgeHealth(true)}
+          theme={settings.theme}
+          onToggleTheme={() =>
+            setSettings((prev) => ({
+              ...prev,
+              theme: prev.theme === 'dark' ? 'light' : 'dark',
+            }))
+          }
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           terminalOpen={terminalOpen}
@@ -571,44 +718,91 @@ export default function HomePage() {
         />
 
         <main className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Center Chat Workspace */}
+          {/* Center Workspace: Command Chat or Teacher Studio */}
           <div
             className={`min-h-0 flex-1 lg:block ${
               mobileView === 'chat' ? 'block' : 'hidden'
             }`}
           >
-            <ChatPanel
-              messages={activeSession?.messages ?? []}
-              isLoading={isLoading}
-              autoOpenTabs={settings.autoOpenTabs}
-              onToggleAutoOpen={(next) => {
-                setSettings((prev) => ({ ...prev, autoOpenTabs: next }));
-                kovaLogger.emit(
-                  'BROWSER',
-                  `Auto-open news tabs ${next ? 'enabled' : 'disabled'}`
-                );
-              }}
-              bridgeStatus={bridgeStatus}
-              apiKeyError={apiKeyError}
-              onDismissApiKeyError={() => setApiKeyError(null)}
-              onSendMessage={(txt) => void handleSendMessage(txt)}
-              onOpenAllSources={openSourcesInTabs}
-              onOpenSingleSource={(src) =>
-                kovaLogger.emit('BROWSER', `Opened source: ${src.url}`)
-              }
-            />
+            {workspace === 'teacher' ? (
+              <TeacherStudio
+                model={model}
+                defaultGradeLevel={settings.defaultGradeLevel}
+                defaultLanguage={settings.defaultLanguage}
+                artifacts={teacherArtifacts}
+                activeArtifactId={activeArtifactId}
+                onSelectArtifact={setActiveArtifactId}
+                onSaveArtifact={(saved) => {
+                  setTeacherArtifacts((prev) => [saved, ...prev]);
+                  setActiveArtifactId(saved.id);
+                  if (typeof saved.durationMs === 'number') {
+                    setLatencies((prev) => [...prev, saved.durationMs!]);
+                  }
+                }}
+                onDeleteArtifact={(id) => {
+                  setTeacherArtifacts((prev) => {
+                    const remaining = prev.filter((a) => a.id !== id);
+                    if (remaining.length === 0) return prev;
+                    if (activeArtifactId === id) {
+                      setActiveArtifactId(remaining[0].id);
+                    }
+                    return remaining;
+                  });
+                }}
+                onEmitLogs={(entries) => kovaLogger.emitBatch(entries)}
+                onContinueInChat={(prompt) => {
+                  setPersona('teacher');
+                  setWorkspace('chat');
+                  setMobileView('chat');
+                  void handleSendMessage(prompt);
+                }}
+              />
+            ) : (
+              <ChatPanel
+                messages={activeSession?.messages ?? []}
+                model={model}
+                persona={persona}
+                onPersonaChange={(next) => {
+                  setPersona(next);
+                  kovaLogger.emit('SYSTEM', `Switched persona to ${next}`);
+                }}
+                isLoading={isLoading}
+                forceSearch={forceSearch}
+                onToggleForceSearch={() => setForceSearch((v) => !v)}
+                bridgeStatus={bridgeStatus}
+                apiKeyError={apiKeyError}
+                onDismissApiKeyError={() => setApiKeyError(null)}
+                onSendMessage={(txt, ctx) => void handleSendMessage(txt, ctx)}
+                onTogglePinMessage={handleTogglePinMessage}
+                onOpenTeacherStudio={() => {
+                  setWorkspace('teacher');
+                  setTerminalOpen(false);
+                }}
+                onCopyAllSources={(srcs) =>
+                  kovaLogger.emit(
+                    'BROWSER',
+                    `Copied ${srcs.length} verified source URL(s)`
+                  )
+                }
+                onOpenSingleSource={(src) =>
+                  kovaLogger.emit('BROWSER', `Opened source: ${src.url}`)
+                }
+              />
+            )}
           </div>
 
           {/* Right Collapsible Live Terminal */}
           {terminalOpen && (
             <div
-              className={`min-h-0 border-l border-zinc-200 lg:block lg:w-[340px] xl:w-[380px] ${
+              className={`min-h-0 border-l border-slate-200 lg:block lg:w-[320px] xl:w-[360px] dark:border-slate-800 ${
                 mobileView === 'terminal' ? 'block flex-1' : 'hidden'
               }`}
             >
               <LiveTerminal
                 logs={logs}
                 bridgeStatus={bridgeStatus}
+                requestCount={latencies.length}
+                avgLatencyMs={avgLatencyMs}
                 onClear={() => {
                   setLogs([]);
                   kovaLogger.emit('SYSTEM', 'Terminal cleared');
@@ -626,7 +820,7 @@ export default function HomePage() {
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           setSettings(next);
-          kovaLogger.emit('SYSTEM', 'Updated Kova settings');
+          kovaLogger.emit('SYSTEM', 'Updated workspace settings');
         }}
       />
     </div>

@@ -1,23 +1,28 @@
 'use client';
 
-import { useState } from 'react';
 import {
-  Check,
-  Copy,
+  GraduationCap,
+  MessageSquare,
+  Moon,
   PanelLeft,
   PanelRight,
-  RefreshCw,
+  Sun,
   Terminal,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
-import { GEMINI_MODELS, type GeminiModelId, type LocalBridgeStatus } from '@/lib/types';
+import {
+  GEMINI_MODELS,
+  type GeminiModelId,
+  type ThemeMode,
+  type WorkspaceTab,
+} from '@/lib/types';
 
 type StatusHeaderProps = {
+  workspace: WorkspaceTab;
+  onWorkspaceChange: (tab: WorkspaceTab) => void;
   model: GeminiModelId;
   onModelChange: (model: GeminiModelId) => void;
-  bridgeStatus: LocalBridgeStatus;
-  onRefreshBridge: () => void;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   terminalOpen: boolean;
@@ -28,10 +33,12 @@ type StatusHeaderProps = {
 };
 
 export function StatusHeader({
+  workspace,
+  onWorkspaceChange,
   model,
   onModelChange,
-  bridgeStatus,
-  onRefreshBridge,
+  theme,
+  onToggleTheme,
   sidebarOpen,
   onToggleSidebar,
   terminalOpen,
@@ -40,172 +47,143 @@ export function StatusHeader({
   onToggleMobileView,
   logCount,
 }: StatusHeaderProps) {
-  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState(false);
-
-  async function copyBridgeCommand() {
-    try {
-      await navigator.clipboard.writeText('node local-bridge/server.js');
-      setCopiedBridgeCmd(true);
-      setTimeout(() => setCopiedBridgeCmd(false), 1800);
-    } catch {
-      // Clipboard unavailable
-    }
-  }
-
   return (
-    <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white/95 px-3 py-2.5 backdrop-blur-xs sm:px-4">
-      {/* Left: Sidebar Toggle + Context */}
-      <div className="flex items-center gap-2">
+    <header className="no-print flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5 dark:border-slate-800 dark:bg-slate-900">
+      {/* Zone 1: Sidebar toggle + Clean Breadcrumb */}
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={onToggleSidebar}
           title={sidebarOpen ? 'Hide sidebar (Ctrl+B)' : 'Show sidebar (Ctrl+B)'}
           aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
-          className="rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
         >
           <PanelLeft className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold tracking-tight text-zinc-900">
-            Command Center
+        <div className="hidden items-center gap-1.5 text-sm sm:flex min-w-0">
+          <span className="font-display font-semibold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0">
+            Kova
           </span>
-          <span className="hidden rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-600 sm:inline">
-            Cloud + Local
+          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+            /
+          </span>
+          <span className="truncate font-medium text-slate-600 dark:text-slate-300">
+            {workspace === 'teacher' ? 'Teacher Studio' : 'Command Chat'}
           </span>
         </div>
       </div>
 
-      {/* Right: Model, Bridge, Terminal Toggle */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Zone 2: Workspace Mode Segmented Switcher */}
+      <nav
+        aria-label="Workspace switcher"
+        className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950/70"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            onWorkspaceChange('chat');
+            onToggleMobileView('chat');
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition sm:px-3 whitespace-nowrap shrink-0 ${
+            workspace === 'chat'
+              ? 'bg-white text-slate-950 shadow-2xs dark:bg-slate-800 dark:text-white'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          <MessageSquare className="h-3.5 w-3.5" />
+          <span className="sm:hidden">Chat</span>
+          <span className="hidden sm:inline">Command Chat</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onWorkspaceChange('teacher');
+            onToggleMobileView('chat');
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition sm:px-3 whitespace-nowrap shrink-0 ${
+            workspace === 'teacher'
+              ? 'bg-blue-600 text-white shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          <GraduationCap className="h-3.5 w-3.5" />
+          <span className="sm:hidden">Teacher</span>
+          <span className="hidden sm:inline">Teacher Studio</span>
+        </button>
+      </nav>
+
+      {/* Zone 3: Model Selector + Theme + Terminal */}
+      <div className="flex items-center gap-2 shrink-0">
         <select
           aria-label="Select Gemini Model"
           value={model}
           onChange={(e) => onModelChange(e.target.value as GeminiModelId)}
-          className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-800 outline-none transition hover:border-zinc-300 focus:border-zinc-900"
+          className="hidden rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none transition hover:border-slate-300 focus:border-blue-600 md:block dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-blue-500"
         >
           {GEMINI_MODELS.map((m) => (
             <option key={m.id} value={m.id}>
-              {m.label} ({m.badge})
+              {m.label} · {m.note}
             </option>
           ))}
         </select>
 
-        {/* Local Bridge Status Badge + One-Click Copy Command when offline */}
-        <div className="flex items-center gap-1">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-              bridgeStatus === 'connected'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : bridgeStatus === 'checking'
-                ? 'border-zinc-200 bg-zinc-100 text-zinc-600'
-                : 'border-amber-200 bg-amber-50 text-amber-800'
-            }`}
-          >
-            {bridgeStatus === 'connected' ? (
-              <>
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <Wifi className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Bridge Connected</span>
-                <span className="sm:hidden">Bridge</span>
-              </>
-            ) : bridgeStatus === 'checking' ? (
-              <>
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                <span className="hidden sm:inline">Checking...</span>
-              </>
-            ) : (
-              <>
-                <WifiOff className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Cloud Mode</span>
-              </>
-            )}
-          </span>
-
-          {bridgeStatus === 'offline' && (
-            <button
-              type="button"
-              onClick={() => void copyBridgeCommand()}
-              title="Copy command: node local-bridge/server.js"
-              className="hidden items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 font-mono text-[10px] text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 md:inline-flex"
-            >
-              {copiedBridgeCmd ? (
-                <>
-                  <Check className="h-3 w-3 text-emerald-600" />
-                  <span className="text-emerald-700">Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>Start Bridge</span>
-                </>
-              )}
-            </button>
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
+        >
+          {theme === 'dark' ? (
+            <Sun className="h-4 w-4" />
+          ) : (
+            <Moon className="h-4 w-4" />
           )}
+        </button>
 
-          <button
-            type="button"
-            onClick={onRefreshBridge}
-            title="Re-check Local Bridge"
-            aria-label="Re-check Local Bridge"
-            className="rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-500 transition hover:bg-zinc-50 hover:text-zinc-900"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {/* Desktop Terminal Collapse Toggle */}
+        {/* Desktop Terminal Toggle */}
         <button
           type="button"
           onClick={onToggleTerminal}
           title={
             terminalOpen
-              ? 'Collapse Live Terminal (Ctrl+J)'
-              : 'Expand Live Terminal (Ctrl+J)'
+              ? 'Hide Live Terminal (Ctrl+J)'
+              : 'Show Live Terminal (Ctrl+J)'
           }
-          className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition lg:inline-flex ${
+          className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition lg:inline-flex whitespace-nowrap shrink-0 ${
             terminalOpen
-              ? 'border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800'
-              : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
+              ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800 dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
           }`}
         >
           <PanelRight className="h-3.5 w-3.5" />
           <span>Terminal</span>
-          <span
-            className={`rounded px-1 font-mono text-[10px] ${
-              terminalOpen ? 'bg-zinc-800 text-zinc-300' : 'bg-zinc-100 text-zinc-600'
-            }`}
-          >
+          <span className="font-mono text-[11px] tabular-nums opacity-75">
             {logCount}
           </span>
         </button>
 
-        {/* Mobile View Switcher */}
-        <div className="flex rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 lg:hidden">
-          <button
-            type="button"
-            onClick={() => onToggleMobileView('chat')}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              mobileView === 'chat'
-                ? 'bg-white text-zinc-900 shadow-2xs'
-                : 'text-zinc-600'
-            }`}
-          >
-            Chat
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleMobileView('terminal')}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              mobileView === 'terminal'
-                ? 'bg-zinc-900 text-white shadow-2xs'
-                : 'text-zinc-600'
-            }`}
-          >
-            <Terminal className="h-3 w-3" />
-            <span>{logCount}</span>
-          </button>
-        </div>
+        {/* Mobile Terminal Toggle */}
+        <button
+          type="button"
+          onClick={() =>
+            onToggleMobileView(mobileView === 'terminal' ? 'chat' : 'terminal')
+          }
+          aria-label={
+            mobileView === 'terminal'
+              ? 'Return to workspace'
+              : 'Open live terminal'
+          }
+          className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition lg:hidden whitespace-nowrap shrink-0 ${
+            mobileView === 'terminal'
+              ? 'border-blue-600 bg-blue-600 text-white'
+              : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+          }`}
+        >
+          <Terminal className="h-3.5 w-3.5" />
+          <span className="font-mono tabular-nums">{logCount}</span>
+        </button>
       </div>
     </header>
   );
