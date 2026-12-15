@@ -1,10 +1,17 @@
-export type IntentType = 'CHAT' | 'NEWS' | 'LOCAL_TASK' | 'TEACHER';
+export type IntentType =
+  | 'CHAT'
+  | 'NEWS'
+  | 'LOCAL_TASK'
+  | 'TEACHER'
+  | 'WEATHER'
+  | 'CREATE'
+  | 'TRANSLATE';
 
 export type AssistantPersona = 'general' | 'teacher' | 'coder' | 'research';
 
 export type WorkspaceTab = 'chat' | 'teacher';
 
-export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
+export type GeminiModelId = 'qwen2.5-0.5b-local' | 'qwen2.5-1.5b-local';
 
 export const GEMINI_MODELS: {
   id: GeminiModelId;
@@ -12,14 +19,14 @@ export const GEMINI_MODELS: {
   note: string;
 }[] = [
   {
-    id: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen',
-    note: 'Balanced & Smart',
+    id: 'qwen2.5-0.5b-local',
+    label: 'Qwen 2.5 0.5B (Ultra-Fast)',
+    note: '2-4s Local HF',
   },
   {
-    id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash-Lite',
-    note: 'Ultra-Fast',
+    id: 'qwen2.5-1.5b-local',
+    label: 'Qwen 2.5 1.5B (Smart)',
+    note: 'Deep Local HF',
   },
 ];
 
@@ -31,8 +38,29 @@ export type SourceItem = {
 export type LocalCommandAction =
   | 'system_stats'
   | 'open_app'
+  | 'open_url'
+  | 'web_search'
+  | 'app_focus'
+  | 'app_type'
+  | 'app_hotkey'
+  | 'media_control'
   | 'create_note'
   | 'list_notes'
+  | 'file_list'
+  | 'file_read'
+  | 'file_write'
+  | 'file_open'
+  | 'file_details'
+  | 'file_delete'
+  | 'file_organize'
+  | 'run_shell'
+  | 'reminder_add'
+  | 'reminder_list'
+  | 'reminder_delete'
+  | 'memory_save'
+  | 'memory_read'
+  | 'screen_read'
+  | 'screenshot'
   | 'clipboard_read'
   | 'clipboard_write';
 
@@ -100,6 +128,46 @@ export type ChatHistoryTurn = {
   content: string;
 };
 
+export type VoiceLanguageMode = 'auto' | 'en-IN' | 'hi-IN';
+
+export type DetectedLanguage = 'en' | 'hi' | 'hinglish';
+
+export type WeatherForecastDay = {
+  date: string;
+  tempMaxC: number;
+  tempMinC: number;
+  condition: string;
+};
+
+export type WeatherData = {
+  location: string;
+  country?: string;
+  tempC: number;
+  feelsLikeC: number;
+  humidity: number;
+  windKmh: number;
+  condition: string;
+  forecast: WeatherForecastDay[];
+};
+
+export type CreatedArtifactFormat = 'html' | 'word' | 'excel' | 'ppt' | 'code';
+
+export type CreatedArtifactData = {
+  format: CreatedArtifactFormat;
+  filename: string;
+  title: string;
+  content: string;
+  mimeType: string;
+  language?: string;
+};
+
+export type CustomSkill = {
+  id: string;
+  name: string;
+  trigger: string;
+  instruction: string;
+};
+
 export type ChatApiResponse = {
   reply: string;
   sources: SourceItem[];
@@ -108,18 +176,37 @@ export type ChatApiResponse = {
   modelUsed: GeminiModelId;
   durationMs: number;
   logs: LogEntryInput[];
+  detectedLanguage?: DetectedLanguage;
+  skillUsed?: string;
+  weather?: WeatherData;
+  createdArtifact?: CreatedArtifactData;
+};
+
+export type ChatAttachment = {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: 'image' | 'file';
+  dataUrl?: string;
+  textContent?: string;
 };
 
 export type ChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
   intent?: IntentType;
   persona?: AssistantPersona;
   modelUsed?: GeminiModelId;
   sources?: SourceItem[];
   localCommand?: LocalCommand | null;
   localResult?: LocalBridgeResult | null;
+  detectedLanguage?: DetectedLanguage;
+  skillUsed?: string;
+  weather?: WeatherData;
+  createdArtifact?: CreatedArtifactData;
   pinned?: boolean;
   timestamp: string;
   durationMs?: number;
@@ -143,15 +230,21 @@ export type KovaSettings = {
   theme: ThemeMode;
   defaultGradeLevel: GradeLevel;
   defaultLanguage: TeachingLanguage;
+  voiceLang: VoiceLanguageMode;
+  handsFreeVoice: boolean;
+  customSkills: CustomSkill[];
 };
 
 export const DEFAULT_SETTINGS: KovaSettings = {
   newsTopics: ['Tech', 'AI', 'India', 'Education'],
   bridgeUrl: 'http://localhost:4000',
   autoOpenTabs: false,
-  theme: 'light',
+  theme: 'dark',
   defaultGradeLevel: 'Grade 9-10',
   defaultLanguage: 'English',
+  voiceLang: 'auto',
+  handsFreeVoice: false,
+  customSkills: [],
 };
 
 /* ---------------- Teacher Studio Types ---------------- */

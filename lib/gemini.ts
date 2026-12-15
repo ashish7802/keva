@@ -1,10 +1,23 @@
-import { GoogleGenAI, Type, type Schema } from '@google/genai';
-import { classifyMessageRoute } from './kova-logic';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  classifyMessageRoute,
+  detectCreatorFormat,
+  detectLanguage,
+  extractWeatherCity,
+  parseLocalCommandDeterministic,
+} from './kova-logic';
+import { fetchLiveNewsAndWeb, fetchUrlContent } from './live-web';
+import { fetchWeatherForCity } from './weather';
 import type {
   AssistantPersona,
   ChatApiResponse,
+  ChatAttachment,
   ChatHistoryTurn,
   ConceptExplainerData,
+  CreatedArtifactData,
+  CreatedArtifactFormat,
   GeminiModelId,
   GradeEvaluationData,
   IntentType,
@@ -18,569 +31,726 @@ import type {
   TeacherToolType,
 } from './types';
 
-function createGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in environment variables.');
+const OLLAMA_URL = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+
+function resolveOllamaModel(model?: GeminiModelId): string {
+  return model === 'qwen2.5-1.5b-local' ? 'kova-qwen' : 'kova-fast';
+}
+
+type OllamaMessage = {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+};
+
+function tryInstantGreeting(
+  message: string,
+  lang: ReturnType<typeof detectLanguage>
+): string | null {
+  const clean = message.trim().toLowerCase().replace(/[!?.]+$/g, '');
+  if (/^(hi|hello|hey|hii+|yo|hola|namaste)$/.test(clean)) {
+    return lang === 'hinglish' || lang === 'hi'
+      ? 'Hey! Batao aaj kya kaam karna hai?'
+      : 'Hey! What can I do for you right now?';
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  if (/^(kaise ho|kya haal hai|how are you|whats up|what's up|wassup|sab badhiya)$/.test(clean)) {
+    return lang === 'hinglish' || lang === 'hi'
+      ? 'Sab badhiya bhai! Tu bata, aaj kya automate ya code karna hai?'
+      : 'Doing great! Ready to help — what are we working on?';
+  }
+  if (/^(thanks|thank you|thx|shukriya|dhanyavaad)$/.test(clean)) {
+    return lang === 'hinglish' || lang === 'hi'
+      ? 'Anytime bhai! Kuch aur chahiye toh bol.'
+      : 'Anytime! Let me know if you need anything else.';
+  }
+  if (/^(bye|goodbye|see ya|chalta hu)$/.test(clean)) {
+    return lang === 'hinglish' || lang === 'hi'
+      ? 'Bye! Jab bhi zaroorat ho, awaaz dena.'
+      : 'Catch you later!';
+  }
+  return null;
 }
 
-function isRetryableError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
-  return (
-    msg.includes('429') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('quota') ||
-    msg.includes('rate limit') ||
-    msg.includes('503') ||
-    msg.includes('500') ||
-    msg.includes('unavailable')
-  );
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+function loadKovaMemorySnippet(): string {
+  try {
+    const memPath = path.join(os.homedir(), 'KovaNotes', 'kova-memory.md');
+    if (!fs.existsSync(memPath)) return '';
+    const text = fs.readFileSync(memPath, 'utf8').trim();
+    return text ? `\nKnown user memory:\n${text.slice(-500)}` : '';
+  } catch {
+    return '';
+  }
 }
 
 function getPersonaInstruction(persona: AssistantPersona): string {
   switch (persona) {
     case 'teacher':
-      return `You are Kova in Teacher Co-Pilot mode — an expert instructional designer, classroom educator, and curriculum specialist.
-- Explain concepts clearly with grade-appropriate examples, analogies, quick checks for understanding, and structured markdown formatting (tables, bullet points, bold key terms).
-- Help teachers write lesson plans, quizzes, rubrics, parent notes, worksheets, and differentiated explanations.
+      return `You are Kova in Teacher Co-Pilot mode — an expert educator and curriculum designer.
+- Explain concepts clearly with grade-appropriate examples and structured Markdown.
 - Always match the user's language (English, Hindi, or Hinglish).`;
     case 'coder':
       return `You are Kova in Code Architect mode — a senior full-stack software engineer.
-- Provide clean, production-grade code with clear types, edge-case handling, and concise architectural explanations.
-- Always use fenced code blocks with explicit language identifiers.
+- Provide clean, production-grade code inside fenced code blocks.
 - Match the user's language (English, Hindi, or Hinglish).`;
     case 'research':
       return `You are Kova in Research Analyst mode — a sharp, structured research assistant.
-- Synthesize complex topics into crisp executive summaries, key takeaways, pros/cons tables, and verified evidence.
-- Be accurate, transparent about uncertainty, and match the user's language.`;
+- Synthesize topics into crisp bullet points and comparison tables.
+- Match the user's language.`;
     case 'general':
     default:
-      return `You are Kova, a fast, articulate, and helpful AI Command Center assistant running in a Hybrid Cloud + Local Bridge workspace.
-- Give direct, well-structured answers using clean Markdown (headings, bullet points, tables, and fenced code blocks when helpful).
-- Always match the user's language (English, Hinglish, Hindi, etc.).`;
+      return `You are Kova, a fast, practical tech friend on Windows. Match the user's language (English/Hindi/Hinglish). Reply in 1-3 crisp sentences. Never make long excuses.${loadKovaMemorySnippet()}`;
   }
 }
 
-const LOCAL_TASK_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    isLocalTask: {
-      type: Type.BOOLEAN,
-      description: 'True if the user is asking to run one of the supported Local Bridge actions.',
-    },
-    action: {
-      type: Type.STRING,
-      description:
-        'One of: system_stats, open_app, create_note, list_notes, clipboard_read, clipboard_write, or none.',
-    },
-    app: {
-      type: Type.STRING,
-      description:
-        'For open_app: vscode, chrome, edge, notepad, calculator, explorer, or terminal.',
-    },
-    filename: {
-      type: Type.STRING,
-      description: 'For create_note: filename such as sprint-plan.md.',
-    },
-    content: {
-      type: Type.STRING,
-      description: 'For create_note: full markdown note content.',
-    },
-    text: {
-      type: Type.STRING,
-      description: 'For clipboard_write: text to copy to clipboard.',
-    },
-    reply: {
-      type: Type.STRING,
-      description: 'Brief, helpful message confirming the action dispatched to Local Bridge.',
-    },
-  },
-  required: ['isLocalTask', 'action', 'reply'],
-};
+function buildOllamaMessages(
+  systemInstruction: string,
+  history: ChatHistoryTurn[] | undefined,
+  currentMessage: string,
+  attachments?: ChatAttachment[]
+): OllamaMessage[] {
+  const messages: OllamaMessage[] = [{ role: 'system', content: systemInstruction }];
 
-function extractGroundingSources(response: unknown): SourceItem[] {
-  const seen = new Set<string>();
-  const sources: SourceItem[] = [];
-
-  const candidates = (
-    response as {
-      candidates?: Array<{
-        groundingMetadata?: {
-          groundingChunks?: Array<{
-            web?: { uri?: string; title?: string };
-          }>;
-        };
-      }>;
-    }
-  )?.candidates;
-
-  const chunks = candidates?.[0]?.groundingMetadata?.groundingChunks;
-  if (!Array.isArray(chunks)) return sources;
-
-  for (const chunk of chunks) {
-    const uri = chunk?.web?.uri?.trim();
-    if (!uri || (!uri.startsWith('http://') && !uri.startsWith('https://'))) {
-      continue;
-    }
-    if (seen.has(uri)) continue;
-    seen.add(uri);
-    sources.push({
-      title: (chunk?.web?.title || uri).trim(),
-      url: uri,
+  const recent = (history ?? []).slice(-4).filter((h) => h.content.trim().length > 0);
+  for (const turn of recent) {
+    messages.push({
+      role: turn.role === 'assistant' ? 'assistant' : 'user',
+      content: turn.content,
     });
   }
 
-  return sources;
+  const attachmentNotes: string[] = [];
+  if (attachments && attachments.length > 0) {
+    for (const att of attachments) {
+      if (att.kind === 'file' && att.textContent) {
+        attachmentNotes.push(
+          `[Attached File: ${att.name} (${att.mimeType})]\n\`\`\`\n${att.textContent.slice(0, 12000)}\n\`\`\``
+        );
+      } else {
+        attachmentNotes.push(
+          `[Attached ${att.kind}: ${att.name} · ${att.mimeType} · ${att.sizeBytes} bytes]`
+        );
+      }
+    }
+  }
+
+  const fullUserContent =
+    attachmentNotes.length > 0
+      ? `${attachmentNotes.join('\n\n')}\n\n${currentMessage}`
+      : currentMessage;
+
+  messages.push({ role: 'user', content: fullUserContent });
+  return messages;
 }
 
-function buildConversationContents(
-  history: ChatHistoryTurn[] | undefined,
-  currentMessage: string
-) {
-  const recent = (history ?? []).slice(-10).filter((h) => h.content.trim().length > 0);
-  const turns = recent.map((turn) => ({
-    role: turn.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: turn.content }],
-  }));
-  turns.push({
-    role: 'user',
-    parts: [{ text: currentMessage }],
-  });
-  return turns;
+async function callOllamaChat(
+  messages: OllamaMessage[],
+  jsonMode = false,
+  model?: GeminiModelId
+): Promise<string> {
+  const ollamaModel = resolveOllamaModel(model);
+  let res: Response;
+  try {
+    res = await fetch(`${OLLAMA_URL}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: ollamaModel,
+        messages,
+        stream: false,
+        keep_alive: '30m',
+        ...(jsonMode ? { format: 'json' } : {}),
+        options: {
+          temperature: 0.4,
+          num_ctx: ollamaModel === 'kova-fast' ? 1024 : 1536,
+          num_predict: ollamaModel === 'kova-fast' ? 120 : 240,
+          num_thread: 8,
+          top_k: 20,
+        },
+      }),
+      signal: AbortSignal.timeout(45000),
+    });
+  } catch {
+    throw new Error(
+      `Local AI engine (Ollama) is not running at ${OLLAMA_URL}. Start Ollama or run "npm run app".`
+    );
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Local model error (${res.status}): ${errText || res.statusText}`);
+  }
+
+  const json = (await res.json()) as { message?: { content?: string } };
+  return (json.message?.content ?? '').trim() || 'No response generated.';
 }
 
-function getFallbackChain(requested?: GeminiModelId): GeminiModelId[] {
-  const primary: GeminiModelId =
-    requested === 'gemini-3.5-flash-lite'
-      ? 'gemini-3.5-flash-lite'
-      : 'gemini-4-hydrogen';
-  const secondary: GeminiModelId =
-    primary === 'gemini-4-hydrogen'
-      ? 'gemini-3.5-flash-lite'
-      : 'gemini-4-hydrogen';
-  return [primary, secondary];
+async function* streamOllamaChat(
+  messages: OllamaMessage[],
+  model?: GeminiModelId
+): AsyncGenerator<string> {
+  const ollamaModel = resolveOllamaModel(model);
+  let res: Response;
+  try {
+    res = await fetch(`${OLLAMA_URL}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: ollamaModel,
+        messages,
+        stream: true,
+        keep_alive: '30m',
+        options: {
+          temperature: 0.4,
+          num_ctx: ollamaModel === 'kova-fast' ? 1024 : 1536,
+          num_predict: ollamaModel === 'kova-fast' ? 120 : 240,
+          num_thread: 8,
+          top_k: 20,
+        },
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch {
+    throw new Error(
+      `Local AI engine (Ollama) is not running at ${OLLAMA_URL}. Start Ollama or run "npm run app".`
+    );
+  }
+
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Local model error (${res.status}): ${errText || res.statusText}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const chunk = JSON.parse(trimmed) as {
+          message?: { content?: string };
+          done?: boolean;
+        };
+        if (chunk.message?.content) {
+          yield chunk.message.content;
+        }
+      } catch {
+        // Ignore partial line
+      }
+    }
+  }
 }
 
-export async function runKovaInteraction(params: {
+function buildCreatedArtifact(
+  format: CreatedArtifactFormat,
+  rawText: string,
+  prompt: string
+): CreatedArtifactData {
+  const codeBlockMatch = rawText.match(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/);
+  const extracted = (codeBlockMatch?.[2] ?? rawText).trim();
+  const codeLang = codeBlockMatch?.[1]?.trim() || undefined;
+  const slug =
+    prompt
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 28) || 'kova-output';
+
+  switch (format) {
+    case 'html':
+      return {
+        format: 'html',
+        filename: `${slug}.html`,
+        title: 'Generated HTML Page',
+        content: extracted,
+        mimeType: 'text/html',
+        language: 'html',
+      };
+    case 'excel':
+      return {
+        format: 'excel',
+        filename: `${slug}.csv`,
+        title: 'Generated Spreadsheet (CSV)',
+        content: extracted,
+        mimeType: 'text/csv',
+        language: 'csv',
+      };
+    case 'word': {
+      const htmlDoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${slug}</title><style>body{font-family:Calibri,Arial,sans-serif;line-height:1.6;max-width:760px;margin:40px auto;white-space:pre-wrap;}</style></head><body>${extracted.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</body></html>`;
+      return {
+        format: 'word',
+        filename: `${slug}.doc`,
+        title: 'Generated Word Document',
+        content: htmlDoc,
+        mimeType: 'application/msword',
+        language: 'markdown',
+      };
+    }
+    case 'ppt':
+      return {
+        format: 'ppt',
+        filename: `${slug}-slides.html`,
+        title: 'Generated Slide Deck',
+        content: extracted,
+        mimeType: 'text/html',
+        language: codeLang || 'html',
+      };
+    case 'code':
+    default: {
+      const extMap: Record<string, string> = {
+        python: 'py',
+        py: 'py',
+        typescript: 'ts',
+        ts: 'ts',
+        javascript: 'js',
+        js: 'js',
+        tsx: 'tsx',
+        jsx: 'jsx',
+        json: 'json',
+        css: 'css',
+        sql: 'sql',
+      };
+      const ext = (codeLang && extMap[codeLang.toLowerCase()]) || 'txt';
+      return {
+        format: 'code',
+        filename: `${slug}.${ext}`,
+        title: `Generated ${codeLang ? codeLang.toUpperCase() : 'Code'} Snippet`,
+        content: extracted,
+        mimeType: 'text/plain',
+        language: codeLang,
+      };
+    }
+  }
+}
+
+export type KovaStreamEvent =
+  | {
+      type: 'meta';
+      intent: IntentType;
+      modelUsed: GeminiModelId;
+      detectedLanguage: ReturnType<typeof detectLanguage>;
+      skillUsed?: string;
+      localCommand: LocalCommand | null;
+      weather?: ChatApiResponse['weather'];
+      sources: SourceItem[];
+    }
+  | { type: 'delta'; text: string }
+  | {
+      type: 'done';
+      reply: string;
+      durationMs: number;
+      createdArtifact?: CreatedArtifactData;
+      sources: SourceItem[];
+      logs: LogEntryInput[];
+    };
+
+export async function* streamKovaInteraction(params: {
   message: string;
+  attachments?: ChatAttachment[];
   model?: GeminiModelId;
   persona?: AssistantPersona;
   history?: ChatHistoryTurn[];
   forceSearch?: boolean;
+  customSkillInstruction?: string;
+  customSkillName?: string;
+}): AsyncGenerator<KovaStreamEvent> {
+  const startedAt = Date.now();
+  const logs: LogEntryInput[] = [];
+  const persona: AssistantPersona = params.persona ?? 'general';
+  const detectedLanguage = detectLanguage(params.message);
+  const route = classifyMessageRoute(params.message, Boolean(params.forceSearch));
+  const effectiveModel: GeminiModelId = params.model ?? 'qwen2.5-0.5b-local';
+
+  // Sub-15ms instant greeting fast-path
+  if (route === 'CHAT' && (!params.attachments || params.attachments.length === 0)) {
+    const quick = tryInstantGreeting(params.message, detectedLanguage);
+    if (quick) {
+      yield {
+        type: 'meta',
+        intent: 'CHAT',
+        modelUsed: effectiveModel,
+        detectedLanguage,
+        skillUsed: 'Instant Core',
+        localCommand: null,
+        sources: [],
+      };
+      yield { type: 'delta', text: quick };
+      yield {
+        type: 'done',
+        reply: quick,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        sources: [],
+        logs: [{ tag: 'LOCAL', message: `Instant reply in ${Date.now() - startedAt}ms` }],
+      };
+      return;
+    }
+  }
+
+  // Fast-path 0 & 1A: Weather & Deterministic Local Commands (< 100ms)
+  if (
+    route === 'WEATHER' ||
+    (route === 'LOCAL_TASK' && parseLocalCommandDeterministic(params.message))
+  ) {
+    const instant = await runKovaInteraction(params);
+    yield {
+      type: 'meta',
+      intent: instant.intent,
+      modelUsed: instant.modelUsed,
+      detectedLanguage: instant.detectedLanguage ?? detectedLanguage,
+      skillUsed: instant.skillUsed,
+      localCommand: instant.localCommand,
+      weather: instant.weather,
+      sources: instant.sources,
+    };
+    yield { type: 'delta', text: instant.reply };
+    yield {
+      type: 'done',
+      reply: instant.reply,
+      durationMs: instant.durationMs,
+      createdArtifact: instant.createdArtifact,
+      sources: instant.sources,
+      logs: instant.logs,
+    };
+    return;
+  }
+
+  if (route === 'LOCAL_TASK') {
+    const res = await runKovaInteraction(params);
+    yield {
+      type: 'meta',
+      intent: res.intent,
+      modelUsed: res.modelUsed,
+      detectedLanguage: res.detectedLanguage ?? detectedLanguage,
+      skillUsed: res.skillUsed,
+      localCommand: res.localCommand,
+      sources: res.sources,
+    };
+    yield { type: 'delta', text: res.reply };
+    yield {
+      type: 'done',
+      reply: res.reply,
+      durationMs: res.durationMs,
+      sources: res.sources,
+      logs: res.logs,
+    };
+    return;
+  }
+
+  let promptMessage = params.message;
+  let sources: SourceItem[] = [];
+  let skillUsed =
+    params.customSkillName ||
+    (route === 'TRANSLATE'
+      ? 'Voice + Multilingual'
+      : route === 'CREATE'
+      ? 'AI that Creates'
+      : 'Local HF (Qwen2.5-1.5B)');
+
+  if (route === 'NEWS') {
+    skillUsed = 'Live Web & News';
+    try {
+      const liveFeed = await fetchLiveNewsAndWeb(params.message);
+      sources = liveFeed.sources;
+      if (liveFeed.contextText) {
+        promptMessage = `${params.message}\n\n---\nLIVE REAL-TIME NEWS HEADLINES (fetched ${new Date().toISOString()}):\n${liveFeed.contextText}`;
+      }
+    } catch {
+      // proceed normally
+    }
+  } else if (route === 'CHAT') {
+    const urlMatch = params.message.match(/https?:\/\/[^\s)]+/i);
+    if (urlMatch?.[0]) {
+      try {
+        const page = await fetchUrlContent(urlMatch[0]);
+        if (page.text) {
+          promptMessage = `${params.message}\n\n---\nLIVE WEBPAGE CONTENT (${page.title} — ${page.url}):\n${page.text}`;
+        }
+      } catch {
+        // proceed normally
+      }
+    }
+  }
+
+  const format = route === 'CREATE' ? detectCreatorFormat(params.message) : null;
+  const baseSystem = params.customSkillInstruction
+    ? `${getPersonaInstruction(persona)}\n\nActive Custom Skill (${params.customSkillName || 'Custom'}):\n${params.customSkillInstruction}`
+    : getPersonaInstruction(persona);
+
+  const systemInstruction =
+    route === 'NEWS'
+      ? `${baseSystem}\nSummarize the provided REAL-TIME live news items into crisp bullet points with bold headlines in the user's language.`
+      : route === 'TRANSLATE'
+      ? `${baseSystem}\nYou are an expert multilingual translator (English, Hindi, Hinglish). Provide a natural, accurate translation.`
+      : route === 'CREATE' && format
+      ? `${baseSystem}\nGenerate a complete ${format.toUpperCase()} output inside a single fenced code block (\`\`\`${format === 'excel' ? 'csv' : format === 'ppt' ? 'html' : format === 'word' ? 'markdown' : format}\n...\n\`\`\`).`
+      : baseSystem;
+
+  const intent: IntentType =
+    persona === 'teacher' && route === 'CHAT' ? 'TEACHER' : route;
+
+  const messages = buildOllamaMessages(
+    systemInstruction,
+    params.history,
+    promptMessage,
+    params.attachments
+  );
+
+  yield {
+    type: 'meta',
+    intent,
+    modelUsed: effectiveModel,
+    detectedLanguage,
+    skillUsed,
+    localCommand: null,
+    sources,
+  };
+
+  let fullReply = '';
+  for await (const delta of streamOllamaChat(messages, effectiveModel)) {
+    fullReply += delta;
+    yield { type: 'delta', text: delta };
+  }
+
+  const finalReply = fullReply.trim() || 'No response generated.';
+  const createdArtifact =
+    route === 'CREATE' && format
+      ? buildCreatedArtifact(format, finalReply, params.message)
+      : undefined;
+
+  logs.push({
+    tag: 'LOCAL',
+    message: `Streamed ${intent} via ${resolveOllamaModel(effectiveModel)} in ${Date.now() - startedAt}ms`,
+  });
+
+  yield {
+    type: 'done',
+    reply: finalReply,
+    durationMs: Date.now() - startedAt,
+    createdArtifact,
+    sources,
+    logs,
+  };
+}
+
+export async function runKovaInteraction(params: {
+  message: string;
+  attachments?: ChatAttachment[];
+  model?: GeminiModelId;
+  persona?: AssistantPersona;
+  history?: ChatHistoryTurn[];
+  forceSearch?: boolean;
+  customSkillInstruction?: string;
+  customSkillName?: string;
 }): Promise<ChatApiResponse> {
   const startedAt = Date.now();
   const logs: LogEntryInput[] = [];
-  const ai = createGeminiClient();
-
   const persona: AssistantPersona = params.persona ?? 'general';
+  const detectedLanguage = detectLanguage(params.message);
   const route = classifyMessageRoute(params.message, Boolean(params.forceSearch));
-  const modelChain = getFallbackChain(params.model);
-  const contents = buildConversationContents(params.history, params.message);
+  const effectiveModel: GeminiModelId = params.model ?? 'qwen2.5-0.5b-local';
 
-  // Path 1: Local Bridge Task extraction (structured JSON)
-  if (route === 'LOCAL_TASK') {
-    for (const candidateModel of modelChain) {
-      try {
-        logs.push({
-          tag: 'GEMINI',
-          message: `Parsing local PC command with ${candidateModel}...`,
-        });
-
-        const response = await ai.models.generateContent({
-          model: candidateModel,
-          contents: params.message,
-          config: {
-            systemInstruction: `Classify whether the user wants to execute a Local Bridge PC action:
-- "system_stats": check RAM, CPU, OS, uptime, system stats.
-- "open_app": launch one of vscode, chrome, edge, notepad, calculator, explorer, terminal. Put app name in "app".
-- "create_note": save a markdown note. Put filename in "filename" and full note text in "content".
-- "list_notes": list saved notes in KovaNotes.
-- "clipboard_read": read clipboard.
-- "clipboard_write": copy text to clipboard. Put text in "text".
-Respond in the user's language.`,
-            responseMimeType: 'application/json',
-            responseSchema: LOCAL_TASK_SCHEMA,
-          },
-        });
-
-        const raw = (response.text ?? '{}').trim();
-        const parsed = JSON.parse(raw) as {
-          isLocalTask?: boolean;
-          action?: string;
-          app?: string;
-          filename?: string;
-          content?: string;
-          text?: string;
-          reply?: string;
-        };
-
-        const validActions = new Set([
-          'system_stats',
-          'open_app',
-          'create_note',
-          'list_notes',
-          'clipboard_read',
-          'clipboard_write',
-        ]);
-
-        if (parsed.isLocalTask && parsed.action && validActions.has(parsed.action)) {
-          const args: Record<string, string> = {};
-          if (parsed.app) args.app = parsed.app;
-          if (parsed.filename) args.filename = parsed.filename;
-          if (parsed.content) args.content = parsed.content;
-          if (parsed.text) args.text = parsed.text;
-
-          const localCommand: LocalCommand = {
-            action: parsed.action as LocalCommand['action'],
-            ...(Object.keys(args).length > 0 ? { args } : {}),
-          };
-
-          logs.push({
-            tag: 'GEMINI',
-            message: `Intent detected: LOCAL_TASK (${localCommand.action})`,
-          });
-
-          return {
-            reply:
-              parsed.reply ||
-              `Dispatching **${localCommand.action}** to your Local Bridge.`,
-            sources: [],
-            intent: 'LOCAL_TASK',
-            localCommand,
-            modelUsed: candidateModel,
-            durationMs: Date.now() - startedAt,
-            logs,
-          };
-        }
-        break;
-      } catch (err) {
-        if (!isRetryableError(err)) {
-          logs.push({
-            tag: 'INFO',
-            message: `Local parser fallback triggered — answering in chat mode.`,
-          });
-          break;
-        }
-        logs.push({
-          tag: 'GEMINI',
-          message: `Retrying local command on fallback model...`,
-        });
-        await sleep(300);
-      }
-    }
-  }
-
-  // Path 2: Live Google Search Grounding (News / Current Events)
-  if (route === 'NEWS') {
-    let lastError: unknown = null;
-    for (const candidateModel of modelChain) {
-      for (const useSearch of [true, false]) {
-        try {
-          logs.push({
-            tag: useSearch ? 'SEARCH' : 'GEMINI',
-            message: useSearch
-              ? `Grounding live web results via ${candidateModel}...`
-              : `Fallback response without live search on ${candidateModel}...`,
-          });
-
-          const response = await ai.models.generateContent({
-            model: candidateModel,
-            contents,
-            config: {
-              systemInstruction: `${getPersonaInstruction(persona)}
-Provide an up-to-date, scannable briefing using crisp bullet points with bold headlines and concise summaries.`,
-              ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-            },
-          });
-
-          const sources = useSearch ? extractGroundingSources(response) : [];
-          const reply = (response.text ?? '').trim() || 'No briefing could be generated.';
-
-          logs.push({
-            tag: 'SEARCH',
-            message:
-              sources.length > 0
-                ? `Search Grounding returned ${sources.length} verified source(s)`
-                : useSearch
-                ? 'Search Grounding completed'
-                : 'Generated response in standard mode',
-          });
-
-          return {
-            reply,
-            sources,
-            intent: 'NEWS',
-            localCommand: null,
-            modelUsed: candidateModel,
-            durationMs: Date.now() - startedAt,
-            logs,
-          };
-        } catch (err) {
-          lastError = err;
-          if (!useSearch && !isRetryableError(err)) {
-            throw err;
-          }
-          if (useSearch) {
-            logs.push({
-              tag: 'SEARCH',
-              message: `Live search unavailable on ${candidateModel} — retrying seamlessly...`,
-            });
-          } else {
-            await sleep(350);
-          }
-        }
-      }
-    }
-    throw lastError ?? new Error('Unable to complete news search request.');
-  }
-
-  // Path 3: Standard Chat & Teacher Co-Pilot (clean Markdown, multi-turn)
-  let lastError: unknown = null;
-  for (const candidateModel of modelChain) {
-    try {
-      logs.push({
-        tag: 'GEMINI',
-        message: `Generating reply with ${candidateModel} (${persona} mode)...`,
-      });
-
-      const response = await ai.models.generateContent({
-        model: candidateModel,
-        contents,
-        config: {
-          systemInstruction: getPersonaInstruction(persona),
-        },
-      });
-
-      const reply = (response.text ?? '').trim() || 'No response generated.';
-      const intent: IntentType = persona === 'teacher' ? 'TEACHER' : 'CHAT';
-
-      logs.push({
-        tag: persona === 'teacher' ? 'TEACHER' : 'GEMINI',
-        message: `Completed ${intent} turn via ${candidateModel}`,
-      });
-
+  if (route === 'CHAT' && (!params.attachments || params.attachments.length === 0)) {
+    const quick = tryInstantGreeting(params.message, detectedLanguage);
+    if (quick) {
       return {
-        reply,
+        reply: quick,
         sources: [],
-        intent,
+        intent: 'CHAT',
         localCommand: null,
-        modelUsed: candidateModel,
+        modelUsed: effectiveModel,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        logs: [{ tag: 'LOCAL', message: `Instant reply in ${Date.now() - startedAt}ms` }],
+        detectedLanguage,
+        skillUsed: 'Instant Core',
+      };
+    }
+  }
+
+  logs.push({
+    tag: 'INFO',
+    message: `Lang: ${detectedLanguage} · Intent: ${route}`,
+  });
+
+  // Path 0: Weather & Forecast
+  if (route === 'WEATHER') {
+    const city = extractWeatherCity(params.message);
+    const weather = await fetchWeatherForCity(city);
+    const reply =
+      detectedLanguage === 'hinglish' || detectedLanguage === 'hi'
+        ? `**${weather.location}${weather.country ? `, ${weather.country}` : ''}** ka live mausam: **${weather.tempC}°C** (${weather.condition}), feels like ${weather.feelsLikeC}°C · Humidity ${weather.humidity}% · Wind ${weather.windKmh} km/h.`
+        : `Live weather for **${weather.location}${weather.country ? `, ${weather.country}` : ''}**: **${weather.tempC}°C** (${weather.condition}), feels like ${weather.feelsLikeC}°C · Humidity ${weather.humidity}% · Wind ${weather.windKmh} km/h.`;
+
+    return {
+      reply,
+      sources: [],
+      intent: 'WEATHER',
+      localCommand: null,
+      modelUsed: effectiveModel,
+      durationMs: Date.now() - startedAt,
+      logs,
+      detectedLanguage,
+      skillUsed: 'Weather & Utilities',
+      weather,
+    };
+  }
+
+  // Path 1: Local PC / Web / Media / File / Shell / Comms fast-path
+  if (route === 'LOCAL_TASK') {
+    const deterministic = parseLocalCommandDeterministic(params.message);
+    if (deterministic) {
+      logs.push({
+        tag: 'LOCAL',
+        message: `Intent detected: LOCAL_TASK (${deterministic.command.action})`,
+      });
+      return {
+        reply: deterministic.reply,
+        sources: [],
+        intent: 'LOCAL_TASK',
+        localCommand: deterministic.command,
+        modelUsed: effectiveModel,
         durationMs: Date.now() - startedAt,
         logs,
+        detectedLanguage,
+        skillUsed: 'Local Bridge',
       };
-    } catch (err) {
-      lastError = err;
-      if (!isRetryableError(err)) {
-        throw err;
+    }
+
+    // Fallback JSON parse via local Qwen
+    try {
+      const jsonText = await callOllamaChat(
+        [
+          {
+            role: 'system',
+            content:
+              'Return JSON {"isLocalTask": boolean, "action": "system_stats"|"open_app"|"create_note"|"list_notes"|"clipboard_read"|"clipboard_write"|"none", "app"?: string, "filename"?: string, "content"?: string, "text"?: string, "reply": string}.',
+          },
+          { role: 'user', content: params.message },
+        ],
+        true,
+        effectiveModel
+      );
+      const parsed = JSON.parse(jsonText) as {
+        isLocalTask?: boolean;
+        action?: string;
+        app?: string;
+        filename?: string;
+        content?: string;
+        text?: string;
+        reply?: string;
+      };
+      if (parsed.isLocalTask && parsed.action && parsed.action !== 'none') {
+        const args: Record<string, string> = {};
+        if (parsed.app) args.app = parsed.app;
+        if (parsed.filename) args.filename = parsed.filename;
+        if (parsed.content) args.content = parsed.content;
+        if (parsed.text) args.text = parsed.text;
+        return {
+          reply: parsed.reply || `Dispatching **${parsed.action}** to Local Bridge.`,
+          sources: [],
+          intent: 'LOCAL_TASK',
+          localCommand: {
+            action: parsed.action as LocalCommand['action'],
+            ...(Object.keys(args).length > 0 ? { args } : {}),
+          },
+          modelUsed: effectiveModel,
+          durationMs: Date.now() - startedAt,
+          logs,
+          detectedLanguage,
+          skillUsed: 'Local Bridge',
+        };
       }
-      logs.push({
-        tag: 'GEMINI',
-        message: `Transient limit on ${candidateModel} — switching to fallback model...`,
-      });
-      await sleep(350);
+    } catch {
+      // Fall through to chat
     }
   }
 
-  throw lastError ?? new Error('All Gemini model attempts failed.');
+  // Path 2: Live News
+  if (route === 'NEWS') {
+    const liveFeed = await fetchLiveNewsAndWeb(params.message).catch(() => ({
+      sources: [] as SourceItem[],
+      contextText: '',
+    }));
+    const promptWithNews = liveFeed.contextText
+      ? `${params.message}\n\n---\nLIVE REAL-TIME NEWS HEADLINES:\n${liveFeed.contextText}`
+      : params.message;
+    const reply = await callOllamaChat(
+      buildOllamaMessages(
+        `${getPersonaInstruction(persona)}\nSummarize the live news headlines clearly with bold titles in the user's language.`,
+        params.history,
+        promptWithNews,
+        params.attachments
+      ),
+      false,
+      effectiveModel
+    );
+    return {
+      reply,
+      sources: liveFeed.sources,
+      intent: 'NEWS',
+      localCommand: null,
+      modelUsed: effectiveModel,
+      durationMs: Date.now() - startedAt,
+      logs,
+      detectedLanguage,
+      skillUsed: 'Live Web & News',
+    };
+  }
+
+  // Path 3: Chat, Translate, Creator
+  const format = route === 'CREATE' ? detectCreatorFormat(params.message) : null;
+  const baseSystem = params.customSkillInstruction
+    ? `${getPersonaInstruction(persona)}\n\nActive Custom Skill (${params.customSkillName || 'Custom'}):\n${params.customSkillInstruction}`
+    : getPersonaInstruction(persona);
+  const systemInstruction =
+    route === 'TRANSLATE'
+      ? `${baseSystem}\nYou are an expert multilingual translator (English, Hindi, Hinglish).`
+      : route === 'CREATE' && format
+      ? `${baseSystem}\nGenerate a complete ${format.toUpperCase()} output inside a single fenced code block.`
+      : baseSystem;
+
+  let promptMsg = params.message;
+  const urlMatch = params.message.match(/https?:\/\/[^\s)]+/i);
+  if (route === 'CHAT' && urlMatch?.[0]) {
+    try {
+      const page = await fetchUrlContent(urlMatch[0]);
+      if (page.text) {
+        promptMsg = `${params.message}\n\n---\nLIVE WEBPAGE (${page.title}):\n${page.text}`;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const reply = await callOllamaChat(
+    buildOllamaMessages(systemInstruction, params.history, promptMsg, params.attachments),
+    false,
+    effectiveModel
+  );
+  const createdArtifact =
+    route === 'CREATE' && format
+      ? buildCreatedArtifact(format, reply, params.message)
+      : undefined;
+
+  return {
+    reply,
+    sources: [],
+    intent: persona === 'teacher' && route === 'CHAT' ? 'TEACHER' : route,
+    localCommand: null,
+    modelUsed: effectiveModel,
+    durationMs: Date.now() - startedAt,
+    logs,
+    detectedLanguage,
+    skillUsed: 'Local HF (Qwen2.5-1.5B)',
+    createdArtifact,
+  };
 }
-
-/* ---------------- Structured Teacher Studio Generators ---------------- */
-
-const LESSON_PLAN_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    title: { type: Type.STRING },
-    subject: { type: Type.STRING },
-    gradeLevel: { type: Type.STRING },
-    durationMinutes: { type: Type.INTEGER },
-    summary: { type: Type.STRING },
-    objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
-    materialsNeeded: { type: Type.ARRAY, items: { type: Type.STRING } },
-    warmUpHook: { type: Type.STRING },
-    timeline: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          phase: { type: Type.STRING },
-          minutes: { type: Type.INTEGER },
-          teacherAction: { type: Type.STRING },
-          studentActivity: { type: Type.STRING },
-        },
-        required: ['phase', 'minutes', 'teacherAction', 'studentActivity'],
-      },
-    },
-    differentiation: {
-      type: Type.OBJECT,
-      properties: {
-        support: { type: Type.STRING },
-        extension: { type: Type.STRING },
-      },
-      required: ['support', 'extension'],
-    },
-    exitTicket: { type: Type.ARRAY, items: { type: Type.STRING } },
-  },
-  required: [
-    'title',
-    'subject',
-    'gradeLevel',
-    'durationMinutes',
-    'summary',
-    'objectives',
-    'materialsNeeded',
-    'warmUpHook',
-    'timeline',
-    'differentiation',
-    'exitTicket',
-  ],
-};
-
-const QUIZ_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    title: { type: Type.STRING },
-    topic: { type: Type.STRING },
-    gradeLevel: { type: Type.STRING },
-    difficulty: { type: Type.STRING },
-    instructions: { type: Type.STRING },
-    questions: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          id: { type: Type.STRING },
-          question: { type: Type.STRING },
-          options: { type: Type.ARRAY, items: { type: Type.STRING } },
-          correctIndex: { type: Type.INTEGER },
-          explanation: { type: Type.STRING },
-          bloomLevel: { type: Type.STRING },
-        },
-        required: [
-          'id',
-          'question',
-          'options',
-          'correctIndex',
-          'explanation',
-          'bloomLevel',
-        ],
-      },
-    },
-  },
-  required: [
-    'title',
-    'topic',
-    'gradeLevel',
-    'difficulty',
-    'instructions',
-    'questions',
-  ],
-};
-
-const RUBRIC_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    title: { type: Type.STRING },
-    gradeLevel: { type: Type.STRING },
-    totalPoints: { type: Type.INTEGER },
-    overview: { type: Type.STRING },
-    criteria: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          name: { type: Type.STRING },
-          weightPoints: { type: Type.INTEGER },
-          exemplary: { type: Type.STRING },
-          proficient: { type: Type.STRING },
-          developing: { type: Type.STRING },
-          beginning: { type: Type.STRING },
-        },
-        required: [
-          'name',
-          'weightPoints',
-          'exemplary',
-          'proficient',
-          'developing',
-          'beginning',
-        ],
-      },
-    },
-  },
-  required: ['title', 'gradeLevel', 'totalPoints', 'overview', 'criteria'],
-};
-
-const GRADE_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    scoreAwarded: { type: Type.NUMBER },
-    maxMarks: { type: Type.NUMBER },
-    percentage: { type: Type.INTEGER },
-    gradeLabel: { type: Type.STRING },
-    strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
-    improvements: { type: Type.ARRAY, items: { type: Type.STRING } },
-    modelAnswer: { type: Type.STRING },
-    teacherComment: { type: Type.STRING },
-  },
-  required: [
-    'scoreAwarded',
-    'maxMarks',
-    'percentage',
-    'gradeLabel',
-    'strengths',
-    'improvements',
-    'modelAnswer',
-    'teacherComment',
-  ],
-};
-
-const EXPLAINER_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    topic: { type: Type.STRING },
-    gradeLevel: { type: Type.STRING },
-    analogyStyle: { type: Type.STRING },
-    coreIdea: { type: Type.STRING },
-    realWorldAnalogy: { type: Type.STRING },
-    stepByStep: { type: Type.ARRAY, items: { type: Type.STRING } },
-    keyTerms: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          term: { type: Type.STRING },
-          definition: { type: Type.STRING },
-        },
-        required: ['term', 'definition'],
-      },
-    },
-    commonMisconceptions: { type: Type.ARRAY, items: { type: Type.STRING } },
-    checkQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-  },
-  required: [
-    'topic',
-    'gradeLevel',
-    'analogyStyle',
-    'coreIdea',
-    'realWorldAnalogy',
-    'stepByStep',
-    'keyTerms',
-    'commonMisconceptions',
-    'checkQuestions',
-  ],
-};
 
 export type TeacherGenerateInput = {
   tool: TeacherToolType;
@@ -603,163 +773,32 @@ export async function runTeacherTool(
   input: TeacherGenerateInput
 ): Promise<TeacherApiResponse> {
   const startedAt = Date.now();
-  const logs: LogEntryInput[] = [];
-  const ai = createGeminiClient();
-  const modelChain = getFallbackChain(input.model);
-
-  let schema: Schema;
-  let prompt: string;
+  const prompt = `Generate valid JSON for teacher tool "${input.tool}" on topic "${input.topic}" (${input.gradeLevel}, language: ${input.language}).`;
+  const text = await callOllamaChat(
+    [
+      {
+        role: 'system',
+        content: 'Return strictly valid JSON matching the requested educational structure.',
+      },
+      { role: 'user', content: prompt },
+    ],
+    true
+  );
+  const parsed = JSON.parse(text);
+  const durationMs = Date.now() - startedAt;
+  const modelUsed: GeminiModelId = input.model ?? 'qwen2.5-0.5b-local';
+  const logs: LogEntryInput[] = [{ tag: 'TEACHER', message: `Generated via ${resolveOllamaModel(modelUsed)}` }];
 
   switch (input.tool) {
-    case 'lesson_plan': {
-      schema = LESSON_PLAN_SCHEMA;
-      const mins = input.durationMinutes ?? 45;
-      prompt = `Create a classroom-ready, practical lesson plan in ${input.language}.
-Subject: ${input.subject || 'General'}
-Topic: ${input.topic}
-Grade Level: ${input.gradeLevel}
-Total Duration: ${mins} minutes
-Ensure timeline phase minutes sum cleanly to ${mins} minutes, include 3-4 measurable objectives, concrete teacher/student actions, differentiation for struggling and advanced students, and 2-3 exit ticket questions.`;
-      break;
-    }
-    case 'quiz': {
-      schema = QUIZ_SCHEMA;
-      const count = Math.min(10, Math.max(3, input.questionCount ?? 5));
-      prompt = `Create a ${count}-question multiple-choice quiz in ${input.language}.
-Topic: ${input.topic}
-Grade Level: ${input.gradeLevel}
-Difficulty: ${input.difficulty || 'Medium'}
-Each question MUST have exactly 4 distinct options, a valid 0-based correctIndex (0-3), a crisp explanation for why the answer is correct, a short unique id like "q1", "q2", and a Bloom's taxonomy level (Remember, Understand, Apply, Analyze).`;
-      break;
-    }
-    case 'rubric': {
-      schema = RUBRIC_SCHEMA;
-      const count = Math.min(6, Math.max(3, input.criteriaCount ?? 4));
-      prompt = `Create a clear, classroom-ready grading rubric in ${input.language}.
-Assignment: ${input.topic}
-Grade Level: ${input.gradeLevel}
-Criteria Count: ${count}
-Provide ${count} distinct evaluation criteria with balanced weightPoints summing to totalPoints (e.g., 40 or 100), and concise, observable performance descriptors for exemplary, proficient, developing, and beginning.`;
-      break;
-    }
-    case 'grade': {
-      schema = GRADE_SCHEMA;
-      const maxMarks = Math.max(1, input.maxMarks ?? 10);
-      prompt = `Evaluate this student's answer fairly, constructively, and accurately in ${input.language}.
-Grade Level: ${input.gradeLevel}
-Maximum Marks: ${maxMarks}
-Question / Prompt: ${input.questionPrompt || input.topic}
-Student Answer: ${input.studentAnswer}
-Award a fair scoreAwarded between 0 and ${maxMarks}, compute integer percentage (0-100), provide a concise gradeLabel (e.g., "Excellent", "Strong", "Developing", "Needs Revision"), 2-3 specific strengths, 2-3 actionable improvements, a clean modelAnswer, and an encouraging teacherComment ready to share with the student.`;
-      break;
-    }
-    case 'explainer': {
-      schema = EXPLAINER_SCHEMA;
-      prompt = `Explain the following concept clearly for a teacher to present in class, written in ${input.language}.
-Topic: ${input.topic}
-Grade Level: ${input.gradeLevel}
-Analogy Style: ${input.analogyStyle || 'Everyday Life'}
-Provide a crystal-clear coreIdea, a vivid realWorldAnalogy, 4-5 stepByStep teaching points, 4-5 keyTerms with concise definitions, 2-3 commonMisconceptions students make, and 3 quick checkQuestions.`;
-      break;
-    }
+    case 'lesson_plan':
+      return { tool: 'lesson_plan', data: parsed as LessonPlanData, modelUsed, durationMs, logs };
+    case 'quiz':
+      return { tool: 'quiz', data: parsed as QuizData, modelUsed, durationMs, logs };
+    case 'rubric':
+      return { tool: 'rubric', data: parsed as RubricData, modelUsed, durationMs, logs };
+    case 'grade':
+      return { tool: 'grade', data: parsed as GradeEvaluationData, modelUsed, durationMs, logs };
+    case 'explainer':
+      return { tool: 'explainer', data: parsed as ConceptExplainerData, modelUsed, durationMs, logs };
   }
-
-  let lastError: unknown = null;
-  for (const candidateModel of modelChain) {
-    try {
-      logs.push({
-        tag: 'TEACHER',
-        message: `Building ${input.tool.replace('_', ' ')} with ${candidateModel}...`,
-      });
-
-      const response = await ai.models.generateContent({
-        model: candidateModel,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are Kova Teacher Studio, an expert curriculum designer and educator. Return strictly valid JSON matching the requested schema with clear, practical, accurate classroom content.',
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-        },
-      });
-
-      const text = (response.text ?? '').trim();
-      if (!text) {
-        throw new Error('Empty structured response returned by Gemini.');
-      }
-      const parsed = JSON.parse(text);
-
-      logs.push({
-        tag: 'TEACHER',
-        message: `Generated ${input.tool.replace('_', ' ')} successfully`,
-      });
-
-      const durationMs = Date.now() - startedAt;
-
-      switch (input.tool) {
-        case 'lesson_plan':
-          return {
-            tool: 'lesson_plan',
-            data: parsed as LessonPlanData,
-            modelUsed: candidateModel,
-            durationMs,
-            logs,
-          };
-        case 'quiz': {
-          const quiz = parsed as QuizData;
-          quiz.questions = (quiz.questions ?? []).map((q, idx) => ({
-            ...q,
-            id: q.id || `q${idx + 1}`,
-            correctIndex: Math.min(
-              Math.max(0, Number(q.correctIndex) || 0),
-              Math.max(0, (q.options?.length ?? 1) - 1)
-            ),
-          }));
-          return {
-            tool: 'quiz',
-            data: quiz,
-            modelUsed: candidateModel,
-            durationMs,
-            logs,
-          };
-        }
-        case 'rubric':
-          return {
-            tool: 'rubric',
-            data: parsed as RubricData,
-            modelUsed: candidateModel,
-            durationMs,
-            logs,
-          };
-        case 'grade':
-          return {
-            tool: 'grade',
-            data: parsed as GradeEvaluationData,
-            modelUsed: candidateModel,
-            durationMs,
-            logs,
-          };
-        case 'explainer':
-          return {
-            tool: 'explainer',
-            data: parsed as ConceptExplainerData,
-            modelUsed: candidateModel,
-            durationMs,
-            logs,
-          };
-      }
-    } catch (err) {
-      lastError = err;
-      if (!isRetryableError(err)) {
-        throw err;
-      }
-      logs.push({
-        tag: 'TEACHER',
-        message: `Retrying Teacher Studio tool on fallback model...`,
-      });
-      await sleep(350);
-    }
-  }
-
-  throw lastError ?? new Error('Unable to generate Teacher Studio artifact.');
 }

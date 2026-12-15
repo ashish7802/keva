@@ -4,34 +4,39 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
-  ArrowRight,
   Bookmark,
-  BookOpen,
   Bot,
   Check,
-  Code2,
+  CloudSun,
   Copy,
   Cpu,
+  Download,
+  Eye,
   FileText,
-  GraduationCap,
   KeyRound,
-  Microscope,
-  Newspaper,
+  Pencil,
   RotateCcw,
   Sparkles,
   TerminalSquare,
+  Trash2,
+  UploadCloud,
   User,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   ApiErrorCode,
   AssistantPersona,
+  ChatAttachment,
   ChatMessage,
+  CreatedArtifactData,
   GeminiModelId,
   LocalBridgeResult,
   LocalBridgeStatus,
   SourceItem,
+  VoiceLanguageMode,
+  WeatherData,
 } from '@/lib/types';
 import { CommandInput } from './CommandInput';
 import { MarkdownMessage } from './MarkdownMessage';
@@ -45,140 +50,133 @@ type ChatPanelProps = {
   isLoading: boolean;
   forceSearch: boolean;
   onToggleForceSearch: () => void;
+  voiceLang: VoiceLanguageMode;
+  onChangeVoiceLang: (lang: VoiceLanguageMode) => void;
+  handsFreeVoice: boolean;
+  onToggleHandsFreeVoice: () => void;
+  isHandsFreeSpeaking?: boolean;
+  onStopHandsFreeSpeaking?: () => void;
   bridgeStatus: LocalBridgeStatus;
   apiKeyError: { code: ApiErrorCode; message: string } | null;
   onDismissApiKeyError: () => void;
-  onSendMessage: (text: string, attachedContext?: string) => void;
+  onSendMessage: (text: string, attachments?: ChatAttachment[]) => void;
+  onEditMessage?: (messageId: string, newText: string) => void;
+  onDeleteMessage?: (messageId: string) => void;
   onTogglePinMessage: (messageId: string) => void;
   onOpenTeacherStudio: () => void;
   onCopyAllSources: (sources: SourceItem[]) => void;
   onOpenSingleSource: (source: SourceItem) => void;
 };
 
-const PERSONAS: {
-  id: AssistantPersona;
-  label: string;
-  icon: typeof Sparkles;
-}[] = [
-  { id: 'general', label: 'General', icon: Sparkles },
-  { id: 'teacher', label: 'Teacher Co-Pilot', icon: GraduationCap },
-  { id: 'coder', label: 'Code Architect', icon: Code2 },
-  { id: 'research', label: 'Research', icon: Microscope },
-];
+function WeatherCard({ weather }: { weather: WeatherData }) {
+  return (
+    <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 text-xs dark:border-sky-900 dark:bg-sky-950/30">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <CloudSun className="h-5 w-5 text-sky-600 dark:text-sky-400" />
+          <div>
+            <p className="font-semibold text-slate-900 dark:text-white">
+              {weather.location}
+              {weather.country ? `, ${weather.country}` : ''}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {weather.condition} · Feels like {weather.feelsLikeC}°C
+            </p>
+          </div>
+        </div>
+        <div className="text-right">
+          <p className="font-mono text-2xl font-semibold text-slate-950 dark:text-white">
+            {weather.tempC}°C
+          </p>
+          <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+            Humidity {weather.humidity}% · Wind {weather.windKmh} km/h
+          </p>
+        </div>
+      </div>
 
-type StarterCard = {
-  title: string;
-  description: string;
-  prompt: string;
-  icon: typeof Newspaper;
-};
+      {weather.forecast.length > 0 && (
+        <div className="mt-3 grid grid-cols-3 gap-2 border-t border-sky-200/70 pt-2.5 dark:border-sky-900/70">
+          {weather.forecast.map((day) => (
+            <div
+              key={day.date}
+              className="rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-slate-900/60"
+            >
+              <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                {day.date}
+              </p>
+              <p className="mt-0.5 font-medium text-slate-800 dark:text-slate-200">
+                {day.condition}
+              </p>
+              <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                {day.tempMinC}° / {day.tempMaxC}°C
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
-const STARTERS_BY_PERSONA: Record<AssistantPersona, StarterCard[]> = {
-  general: [
-    {
-      title: 'Live Tech & AI Briefing',
-      description: 'Search-grounded headlines with clickable verified links.',
-      prompt: 'Aaj ki top tech & AI news batao',
-      icon: Newspaper,
-    },
-    {
-      title: 'Explain a Science Concept',
-      description: 'Clear breakdown with everyday analogies and quick checks.',
-      prompt: "Explain Newton's three laws of motion with simple real-life examples",
-      icon: BookOpen,
-    },
-    {
-      title: 'PC System Diagnostics',
-      description: 'Inspect local CPU, memory usage & uptime via Bridge.',
-      prompt: 'Check my PC RAM & CPU stats',
-      icon: Cpu,
-    },
-    {
-      title: 'Save a Quick Note',
-      description: 'Create a structured markdown file inside ~/KovaNotes.',
-      prompt: 'Create a quick note named sprint-plan.md with my top 3 priorities today',
-      icon: FileText,
-    },
-  ],
-  teacher: [
-    {
-      title: '45-Min Lesson Plan',
-      description: 'Structured objectives, warm-up hook, activities & exit ticket.',
-      prompt: 'Create a 45-minute Grade 9 Science lesson plan on Photosynthesis with a warm-up hook, group activity, and 3 exit ticket questions.',
-      icon: BookOpen,
-    },
-    {
-      title: 'Hinglish Concept Simplifier',
-      description: 'Explain complex chapters in friendly Hinglish for students.',
-      prompt: 'Grade 8 students ke liye Electricity and Circuits ko simple Hinglish me daily-life examples ke saath samjhao.',
-      icon: GraduationCap,
-    },
-    {
-      title: 'Parent Progress Note',
-      description: 'Warm, constructive message template ready for parents.',
-      prompt: 'Write a supportive parent-teacher message about a bright student who participates well in class but needs consistency with homework.',
-      icon: FileText,
-    },
-    {
-      title: 'Quick Classroom Quiz',
-      description: '5 multiple-choice questions with an answer key table.',
-      prompt: 'Create a 5-question MCQ quiz on Solar System for Grade 7 with an answer key and brief explanations.',
-      icon: Sparkles,
-    },
-  ],
-  coder: [
-    {
-      title: 'TypeScript Utility Hook',
-      description: 'Clean, strictly typed React hook with cleanup handling.',
-      prompt: 'Write a clean TypeScript useDebouncedValue hook in React with proper cleanup and usage example.',
-      icon: Code2,
-    },
-    {
-      title: 'API Error Architecture',
-      description: 'Resilient retry & structured error boundary pattern.',
-      prompt: 'Design a clean retry-with-exponential-backoff helper in TypeScript for Next.js API routes.',
-      icon: TerminalSquare,
-    },
-    {
-      title: 'SQL vs NoSQL Comparison',
-      description: 'Concise engineering trade-offs in a Markdown table.',
-      prompt: 'Compare PostgreSQL and Firestore for a multi-tenant classroom LMS in a structured comparison table.',
-      icon: FileText,
-    },
-    {
-      title: 'PC System Diagnostics',
-      description: 'Inspect local machine resources via Local Bridge.',
-      prompt: 'Check my PC RAM & CPU stats',
-      icon: Cpu,
-    },
-  ],
-  research: [
-    {
-      title: 'AI in Education 2026',
-      description: 'Grounded summary of current classroom AI trends.',
-      prompt: 'Give me a structured research briefing on the latest AI tools transforming K-12 education in 2026.',
-      icon: Newspaper,
-    },
-    {
-      title: 'Compare Study Methods',
-      description: 'Evidence-based breakdown of active recall vs spaced repetition.',
-      prompt: 'Compare active recall, spaced repetition, and interleaved practice with classroom implementation tips in a table.',
-      icon: Microscope,
-    },
-    {
-      title: 'Renewable Energy Overview',
-      description: 'Executive summary with key pros, cons, and metrics.',
-      prompt: 'Summarize solar vs wind vs grid-scale battery storage progress with a structured comparison table.',
-      icon: BookOpen,
-    },
-    {
-      title: 'Live Global Headlines',
-      description: 'Real-time news grounded via Google Search.',
-      prompt: 'Give me today’s top global science and technology headlines with sources.',
-      icon: Newspaper,
-    },
-  ],
-};
+function CreatedArtifactCard({ artifact }: { artifact: CreatedArtifactData }) {
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  function handleDownload() {
+    const blob = new Blob([artifact.content], { type: artifact.mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = artifact.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const canPreviewHtml = artifact.format === 'html' || artifact.format === 'ppt';
+
+  return (
+    <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs dark:border-indigo-900 dark:bg-indigo-950/30">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="font-semibold text-slate-900 dark:text-white">
+            {artifact.title}
+          </p>
+          <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+            {artifact.filename} · {artifact.format.toUpperCase()}
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {canPreviewHtml && (
+            <button
+              type="button"
+              onClick={() => setPreviewOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-50 dark:border-indigo-700 dark:bg-slate-900 dark:text-indigo-300"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{previewOpen ? 'Hide Preview' : 'Live Preview'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-indigo-700"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Download</span>
+          </button>
+        </div>
+      </div>
+
+      {canPreviewHtml && previewOpen && (
+        <iframe
+          title={artifact.filename}
+          srcDoc={artifact.content}
+          sandbox="allow-scripts"
+          className="mt-3 h-72 w-full rounded-lg border border-slate-200 bg-white dark:border-slate-700"
+        />
+      )}
+    </div>
+  );
+}
 
 function SystemStatsCard({ result }: { result: LocalBridgeResult }) {
   const data = result.data;
@@ -259,17 +257,18 @@ function SystemStatsCard({ result }: { result: LocalBridgeResult }) {
 export function ChatPanel({
   messages,
   model,
-  persona,
-  onPersonaChange,
   isLoading,
-  forceSearch,
-  onToggleForceSearch,
-  bridgeStatus,
+  voiceLang,
+  handsFreeVoice,
+  onToggleHandsFreeVoice,
+  isHandsFreeSpeaking = false,
+  onStopHandsFreeSpeaking,
   apiKeyError,
   onDismissApiKeyError,
   onSendMessage,
+  onEditMessage,
+  onDeleteMessage,
   onTogglePinMessage,
-  onOpenTeacherStudio,
   onCopyAllSources,
   onOpenSingleSource,
 }: ChatPanelProps) {
@@ -283,16 +282,13 @@ export function ChatPanel({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
-  const [showPinnedOnly, setShowPinnedOnly] = useState(false);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [showPinnedOnly] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [droppedFiles, setDroppedFiles] = useState<File[]>([]);
 
   const now = isClient ? new Date() : null;
-  const formattedDate = now
-    ? new Intl.DateTimeFormat('en-US', {
-        weekday: 'long',
-        month: 'short',
-        day: 'numeric',
-      }).format(now)
-    : 'Today';
   const greeting = !now
     ? 'Welcome back'
     : now.getHours() < 12
@@ -347,6 +343,8 @@ export function ChatPanel({
       .trim();
 
     const utterance = new SpeechSynthesisUtterance(plainText);
+    const hasDevanagari = /[\u0900-\u097F]/.test(plainText);
+    utterance.lang = hasDevanagari || voiceLang === 'hi-IN' ? 'hi-IN' : 'en-IN';
     utterance.rate = 1.0;
     utterance.onend = () => setSpeakingMsgId(null);
     utterance.onerror = () => setSpeakingMsgId(null);
@@ -363,15 +361,47 @@ export function ChatPanel({
     return null;
   }
 
-  const pinnedCount = messages.filter((m) => m.pinned).length;
   const displayedMessages = showPinnedOnly
     ? messages.filter((m) => m.pinned)
     : messages;
 
-  const starterCards = STARTERS_BY_PERSONA[persona];
-
   return (
-    <section className="relative flex h-full flex-col bg-[#F5F6F8] dark:bg-[#0B0F17]">
+    <section
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setIsDraggingFiles(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsDraggingFiles(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFiles(false);
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.length > 0) {
+          setDroppedFiles(files);
+        }
+      }}
+      className="relative flex h-full flex-col bg-white dark:bg-slate-950"
+    >
+      {/* Drag & Drop HUD Overlay */}
+      {isDraggingFiles && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs">
+          <div className="flex flex-col items-center gap-2 rounded-3xl border border-cyan-400/50 bg-slate-900/90 px-8 py-6 text-center shadow-2xl">
+            <UploadCloud className="h-8 w-8 text-cyan-400" />
+            <p className="text-sm font-semibold text-white">
+              Drop photos or files for Kova
+            </p>
+            <p className="text-xs text-slate-400">
+              Images, code, CSV, JSON, Markdown, or text files
+            </p>
+          </div>
+        </div>
+      )}
       {/* Inline API Setup / Error Banner */}
       {apiKeyError && (
         <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 sm:px-6 dark:border-amber-900 dark:bg-amber-950/50">
@@ -394,168 +424,43 @@ export function ChatPanel({
         </div>
       )}
 
-      {/* Active Chat Utility Strip (only when chat has messages) */}
-      {messages.length > 0 && (
-        <div className="no-print border-b border-slate-200/80 bg-white/80 px-4 py-2 backdrop-blur-xs sm:px-6 dark:border-slate-800/80 dark:bg-slate-900/80">
-          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 overflow-x-auto">
-              {PERSONAS.map((item) => {
-                const active = persona === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onPersonaChange(item.id)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
-                        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {pinnedCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowPinnedOnly((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-                  showPinnedOnly
-                    ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Bookmark className="h-3.5 w-3.5" />
-                <span className="font-mono tabular-nums">
-                  Pinned ({pinnedCount})
-                </span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Scrollable Chat History / Empty Welcome Canvas */}
+      {/* Scrollable Chat History / Clean ChatGPT Empty Welcome */}
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
         className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-6"
       >
         {messages.length === 0 ? (
-          <div className="mx-auto flex max-w-3xl flex-col py-4 sm:py-8">
-            {/* Editorial Header Block */}
-            <div className="mb-7">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span>{formattedDate || 'Today'}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono">{model}</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    bridgeStatus === 'connected'
-                      ? 'font-medium text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }
+          <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center py-8 text-center">
+            <div className="relative mb-5 flex h-16 w-16 items-center justify-center">
+              <span className="absolute inset-0 animate-ping rounded-full bg-cyan-400/20 [animation-duration:2.8s]" />
+              <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-cyan-400 ring-1 ring-cyan-400/40 shadow-[0_0_32px_rgba(34,211,238,0.25)] dark:bg-slate-900">
+                <Sparkles className="h-6 w-6" />
+              </span>
+            </div>
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+              {greeting}. Kova Online.
+            </h1>
+            <p className="mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              Speak in English or Hindi, drop a photo or file to analyze, control apps &amp; media, or ask anything.
+            </p>
+
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+              {[
+                { label: 'System diagnostics', prompt: 'Check my PC RAM & CPU stats' },
+                { label: 'Weather today', prompt: 'Weather in New Delhi' },
+                { label: 'Open YouTube', prompt: 'Open YouTube' },
+                { label: 'Build HTML page', prompt: 'Create an HTML landing page for a minimal portfolio' },
+              ].map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => onSendMessage(chip.prompt)}
+                  className="rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-cyan-400/60 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-cyan-500/40 dark:hover:bg-slate-800"
                 >
-                  {bridgeStatus === 'connected' ? 'Bridge Online' : 'Cloud Mode'}
-                </span>
-              </div>
-
-              <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight text-slate-950 sm:text-4xl dark:text-white text-balance">
-                {greeting}. What are we building or teaching today?
-              </h1>
-              <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                Switch assistant focus below, type{' '}
-                <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                  /
-                </kbd>{' '}
-                for quick commands, or launch Teacher Studio for structured quizzes, rubrics, and lesson plans.
-              </p>
-
-              {/* Mode Segmented Selector */}
-              <div
-                role="tablist"
-                aria-label="Assistant mode"
-                className="mt-5 inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900"
-              >
-                {PERSONAS.map((item) => {
-                  const Icon = item.icon;
-                  const active = persona === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => onPersonaChange(item.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Starter Prompts Grid */}
-            <div className="grid gap-3 sm:grid-cols-2">
-              {starterCards.map((card) => {
-                const Icon = card.icon;
-                return (
-                  <button
-                    key={card.title}
-                    type="button"
-                    onClick={() => onSendMessage(card.prompt)}
-                    className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 text-left transition duration-150 hover:border-blue-400 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:hover:border-blue-600"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <Icon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                      <ArrowRight className="h-3.5 w-3.5 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-blue-600 dark:text-slate-600 dark:group-hover:text-blue-400" />
-                    </div>
-                    <div className="mt-3.5">
-                      <p className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                        {card.title}
-                      </p>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        {card.description}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Teacher Studio Direct Spotlight Strip */}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-start gap-3">
-                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400">
-                  <GraduationCap className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <p className="font-display text-sm font-semibold text-slate-950 dark:text-white">
-                    Need classroom-ready worksheets, quizzes, or rubrics?
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    Open Teacher Studio for interactive playable quizzes, click-to-score rubrics, paced lesson plans, and student answer grading.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenTeacherStudio}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-700 whitespace-nowrap shrink-0"
-              >
-                <span>Open Teacher Studio</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+                  {chip.label}
+                </button>
+              ))}
             </div>
           </div>
         ) : (
@@ -578,9 +483,9 @@ export function ChatPanel({
                     </div>
                   )}
 
-                  <div className="flex max-w-[90%] flex-col sm:max-w-[85%]">
+                  <div className="flex min-w-0 max-w-[90%] flex-col sm:max-w-[85%]">
                     <div
-                      className={`rounded-2xl px-4 py-3.5 text-sm leading-relaxed ${
+                      className={`overflow-x-auto break-words rounded-2xl px-4 py-3.5 text-sm leading-relaxed ${
                         msg.role === 'user'
                           ? 'bg-slate-900 text-white dark:bg-blue-600'
                           : msg.errorCode
@@ -598,14 +503,30 @@ export function ChatPanel({
                             </span>
                           ) : (
                             <span className="font-medium text-slate-700 dark:text-slate-300">
-                              {msg.intent === 'NEWS'
+                              {msg.skillUsed
+                                ? msg.skillUsed
+                                : msg.intent === 'NEWS'
                                 ? 'Search Grounded'
                                 : msg.intent === 'LOCAL_TASK'
                                 ? 'Local Action'
+                                : msg.intent === 'WEATHER'
+                                ? 'Weather & Utilities'
+                                : msg.intent === 'CREATE'
+                                ? 'AI Creator'
+                                : msg.intent === 'TRANSLATE'
+                                ? 'Translator'
                                 : msg.intent === 'TEACHER'
                                 ? 'Teacher Co-Pilot'
                                 : 'Kova'}
                             </span>
+                          )}
+                          {msg.detectedLanguage && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                {msg.detectedLanguage}
+                              </span>
+                            </>
                           )}
                           {msg.modelUsed && (
                             <>
@@ -617,7 +538,7 @@ export function ChatPanel({
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono tabular-nums">
-                                {(msg.durationMs / 1000).toFixed(2)}s
+                                {Math.round(msg.durationMs)}ms
                               </span>
                             </>
                           )}
@@ -633,9 +554,90 @@ export function ChatPanel({
                       )}
 
                       {msg.role === 'user' ? (
-                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                        editingMsgId === msg.id ? (
+                          <div className="min-w-[240px] space-y-2">
+                            <textarea
+                              rows={2}
+                              value={editingText}
+                              onChange={(e) => setEditingText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey) {
+                                  e.preventDefault();
+                                  const next = editingText.trim();
+                                  if (next && onEditMessage) {
+                                    setEditingMsgId(null);
+                                    onEditMessage(msg.id, next);
+                                  }
+                                } else if (e.key === 'Escape') {
+                                  setEditingMsgId(null);
+                                }
+                              }}
+                              aria-label="Edit message"
+                              className="w-full resize-y rounded-xl bg-white/15 px-3 py-2 text-sm text-white placeholder-white/60 outline-none ring-1 ring-white/30 focus:ring-white"
+                            />
+                            <div className="flex justify-end gap-1.5 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMsgId(null)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-white hover:bg-white/25"
+                              >
+                                <X className="h-3 w-3" />
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = editingText.trim();
+                                  if (next && onEditMessage) {
+                                    setEditingMsgId(null);
+                                    onEditMessage(msg.id, next);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-50"
+                              >
+                                <Check className="h-3 w-3" />
+                                Save &amp; Send
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {msg.attachments && msg.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {msg.attachments.map((att) =>
+                                  att.kind === 'image' && att.dataUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      key={att.id}
+                                      src={att.dataUrl}
+                                      alt={att.name}
+                                      className="max-h-48 max-w-[240px] rounded-xl border border-white/20 object-cover"
+                                    />
+                                  ) : (
+                                    <span
+                                      key={att.id}
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-2.5 py-1 text-xs"
+                                    >
+                                      <FileText className="h-3.5 w-3.5" />
+                                      <span className="max-w-[160px] truncate">{att.name}</span>
+                                    </span>
+                                  )
+                                )}
+                              </div>
+                            )}
+                            {msg.content && (
+                              <div className="whitespace-pre-wrap">{msg.content}</div>
+                            )}
+                          </div>
+                        )
                       ) : (
                         <MarkdownMessage content={msg.content} />
+                      )}
+
+                      {msg.weather && <WeatherCard weather={msg.weather} />}
+
+                      {msg.createdArtifact && (
+                        <CreatedArtifactCard artifact={msg.createdArtifact} />
                       )}
 
                       {msg.localResult && (
@@ -650,6 +652,45 @@ export function ChatPanel({
                         />
                       )}
                     </div>
+
+                    {/* User Message Action Bar (Edit / Copy / Delete) */}
+                    {msg.role === 'user' && editingMsgId !== msg.id && (
+                      <div className="no-print mt-1 flex items-center justify-end gap-1 px-1 text-slate-400">
+                        {onEditMessage && !isLoading && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsgId(msg.id);
+                              setEditingText(msg.content);
+                            }}
+                            title="Edit & resend"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-white"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                          title="Copy"
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-white"
+                        >
+                          <Copy className="h-3 w-3" />
+                          <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+                        {onDeleteMessage && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteMessage(msg.id)}
+                            title="Delete message"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-slate-200/70 hover:text-rose-500 dark:hover:bg-slate-800"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {/* Assistant Message Action Bar */}
                     {msg.role === 'assistant' && (
@@ -720,6 +761,17 @@ export function ChatPanel({
                             <span>Retry</span>
                           </button>
                         )}
+
+                        {onDeleteMessage && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteMessage(msg.id)}
+                            title="Delete message"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition hover:bg-slate-200/70 hover:text-rose-500 dark:hover:bg-slate-800"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -744,11 +796,7 @@ export function ChatPanel({
                     <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-500 [animation-delay:-0.1s]" />
                     <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-600" />
                   </span>
-                  <span>
-                    {forceSearch
-                      ? 'Searching the web & synthesizing reply...'
-                      : `Generating response with ${model}...`}
-                  </span>
+                  <span>{`Kova is thinking (${model})...`}</span>
                 </div>
               </div>
             )}
@@ -772,9 +820,20 @@ export function ChatPanel({
 
       <CommandInput
         isLoading={isLoading}
-        forceSearch={forceSearch}
-        onToggleForceSearch={onToggleForceSearch}
+        isSpeaking={Boolean(speakingMsgId) || isHandsFreeSpeaking}
+        onStopSpeaking={() => {
+          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+          }
+          setSpeakingMsgId(null);
+          onStopHandsFreeSpeaking?.();
+        }}
+        voiceLang={voiceLang}
+        handsFreeVoice={handsFreeVoice}
+        onToggleHandsFreeVoice={onToggleHandsFreeVoice}
         onSendMessage={onSendMessage}
+        externalDroppedFiles={droppedFiles}
+        onClearExternalDroppedFiles={() => setDroppedFiles([])}
       />
     </section>
   );

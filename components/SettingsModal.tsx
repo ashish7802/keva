@@ -1,12 +1,15 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Settings, X } from 'lucide-react';
+import { Plus, Settings, Trash2, X } from 'lucide-react';
+import { BUILTIN_SKILLS } from '@/lib/skills';
 import type {
+  CustomSkill,
   GradeLevel,
   KovaSettings,
   TeachingLanguage,
   ThemeMode,
+  VoiceLanguageMode,
 } from '@/lib/types';
 
 type SettingsModalProps = {
@@ -91,6 +94,29 @@ function SettingsModalContent({
   const [defaultLanguage, setDefaultLanguage] = useState<TeachingLanguage>(
     settings.defaultLanguage
   );
+  const [voiceLang, setVoiceLang] = useState<VoiceLanguageMode>(
+    settings.voiceLang || 'auto'
+  );
+  const [customSkills, setCustomSkills] = useState<CustomSkill[]>(
+    settings.customSkills || []
+  );
+  const [newSkillName, setNewSkillName] = useState('');
+  const [newSkillTrigger, setNewSkillTrigger] = useState('');
+  const [newSkillInstruction, setNewSkillInstruction] = useState('');
+
+  function handleAddSkill() {
+    const name = newSkillName.trim();
+    const trigger = newSkillTrigger.trim();
+    const instruction = newSkillInstruction.trim();
+    if (!name || !trigger || !instruction) return;
+    setCustomSkills((prev) => [
+      ...prev,
+      { id: `${Date.now()}`, name, trigger, instruction },
+    ]);
+    setNewSkillName('');
+    setNewSkillTrigger('');
+    setNewSkillInstruction('');
+  }
 
   function toggleTopic(topic: string) {
     setNewsTopics((prev) =>
@@ -103,12 +129,15 @@ function SettingsModalContent({
     const cleanedUrl =
       bridgeUrl.trim().replace(/\/+$/, '') || 'http://localhost:4000';
     onSave({
+      ...settings,
       bridgeUrl: cleanedUrl,
       autoOpenTabs,
       newsTopics: newsTopics.length > 0 ? newsTopics : ['Tech', 'AI'],
       theme,
       defaultGradeLevel,
       defaultLanguage,
+      voiceLang,
+      customSkills,
     });
     onClose();
   }
@@ -246,6 +275,103 @@ function SettingsModalContent({
             placeholder="http://localhost:4000"
             className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           />
+        </div>
+
+        {/* Voice Language */}
+        <div>
+          <label
+            htmlFor="voice-lang-select"
+            className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+          >
+            Voice Recognition Language
+          </label>
+          <select
+            id="voice-lang-select"
+            value={voiceLang}
+            onChange={(e) => setVoiceLang(e.target.value as VoiceLanguageMode)}
+            className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+          >
+            <option value="auto">Auto (English / Hinglish)</option>
+            <option value="en-IN">English (India)</option>
+            <option value="hi-IN">Hindi (भारत)</option>
+          </select>
+        </div>
+
+        {/* Extensible Skills */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+          <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Extensible Skills ({BUILTIN_SKILLS.length} built-in · {customSkills.length} custom)
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {BUILTIN_SKILLS.map((s) => (
+              <span
+                key={s.id}
+                className="rounded-md bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700"
+              >
+                {s.name}
+              </span>
+            ))}
+          </div>
+
+          {customSkills.length > 0 && (
+            <div className="mt-2 space-y-1.5">
+              {customSkills.map((sk) => (
+                <div
+                  key={sk.id}
+                  className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-[11px] ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-700"
+                >
+                  <div className="min-w-0 truncate">
+                    <span className="font-semibold">{sk.name}</span>{' '}
+                    <span className="font-mono text-slate-400">({sk.trigger})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomSkills((prev) => prev.filter((item) => item.id !== sk.id))
+                    }
+                    aria-label={`Remove ${sk.name}`}
+                    className="ml-2 text-slate-400 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+            <input
+              type="text"
+              value={newSkillName}
+              onChange={(e) => setNewSkillName(e.target.value)}
+              placeholder="Skill name"
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+            />
+            <input
+              type="text"
+              value={newSkillTrigger}
+              onChange={(e) => setNewSkillTrigger(e.target.value)}
+              placeholder="Trigger (e.g. /brief)"
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900"
+            />
+          </div>
+          <div className="mt-1.5 flex gap-1.5">
+            <input
+              type="text"
+              value={newSkillInstruction}
+              onChange={(e) => setNewSkillInstruction(e.target.value)}
+              placeholder="System instruction for this skill..."
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+            />
+            <button
+              type="button"
+              onClick={handleAddSkill}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900"
+            >
+              <Plus className="h-3 w-3" />
+              Add
+            </button>
+          </div>
         </div>
 
         {/* Auto-Open Tabs */}

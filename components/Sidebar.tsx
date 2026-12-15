@@ -4,13 +4,8 @@ import { useState } from 'react';
 import {
   Check,
   Copy,
-  Cpu,
   Download,
-  Eraser,
-  FileText,
-  GraduationCap,
   MessageSquare,
-  Newspaper,
   PanelLeftClose,
   Plus,
   RefreshCw,
@@ -31,6 +26,7 @@ type SidebarProps = {
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
   onDeleteSession: (id: string) => void;
+  onClearAllSessions?: () => void;
   onExportSession: (session: ChatSession) => void;
   onOpenTeacherStudio: () => void;
   onQuickAction: (action: 'news' | 'stats' | 'notes' | 'clear_terminal') => void;
@@ -47,9 +43,8 @@ export function Sidebar({
   onSelectSession,
   onNewChat,
   onDeleteSession,
+  onClearAllSessions,
   onExportSession,
-  onOpenTeacherStudio,
-  onQuickAction,
   onOpenSettings,
   onCloseMobile,
 }: SidebarProps) {
@@ -143,11 +138,17 @@ export function Sidebar({
 
           <div className="mb-1.5 flex items-center justify-between px-2">
             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              Conversations
+              Conversations ({sessions.length})
             </p>
-            <span className="font-mono text-[11px] tabular-nums text-slate-400">
-              {sessions.length}
-            </span>
+            {onClearAllSessions && (sessions.length > 1 || (sessions[0]?.messages.length ?? 0) > 0) && (
+              <button
+                type="button"
+                onClick={onClearAllSessions}
+                className="text-[11px] font-medium text-slate-400 transition hover:text-rose-500"
+              >
+                Clear all
+              </button>
+            )}
           </div>
 
           <div className="space-y-0.5">
@@ -185,7 +186,7 @@ export function Sidebar({
                       <span className="truncate">{session.title}</span>
                     </button>
 
-                    <div className="ml-1 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                    <div className="ml-1 flex items-center gap-0.5 opacity-75 transition group-hover:opacity-100">
                       {session.messages.length > 0 && (
                         <button
                           type="button"
@@ -200,20 +201,18 @@ export function Sidebar({
                           <Download className="h-3 w-3" />
                         </button>
                       )}
-                      {sessions.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteSession(session.id);
-                          }}
-                          aria-label={`Delete chat ${session.title}`}
-                          title="Delete chat"
-                          className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-rose-600 dark:hover:bg-slate-700"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteSession(session.id);
+                        }}
+                        aria-label={`Delete chat ${session.title}`}
+                        title="Delete chat"
+                        className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-rose-500 dark:hover:bg-slate-700"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
                     </div>
                   </div>
                 );
@@ -221,64 +220,6 @@ export function Sidebar({
             )}
           </div>
 
-          {/* Quick Workflows */}
-          <p className="mt-6 mb-1.5 px-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-            Quick Workflows
-          </p>
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                onOpenTeacherStudio();
-                onCloseMobile();
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-blue-700 transition hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
-            >
-              <GraduationCap className="h-3.5 w-3.5" />
-              <span>Teacher Studio</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onQuickAction('news');
-                onCloseMobile();
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <Newspaper className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-              <span>Daily News Briefing</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onQuickAction('stats');
-                onCloseMobile();
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <Cpu className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>PC System Stats</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onQuickAction('notes');
-                onCloseMobile();
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <FileText className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-              <span>My Quick Notes</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onQuickAction('clear_terminal')}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <Eraser className="h-3.5 w-3.5 text-slate-500" />
-              <span>Clear Terminal</span>
-            </button>
-          </div>
         </div>
 
         {/* Bottom Local Bridge Connection + Settings */}

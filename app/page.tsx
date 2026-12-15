@@ -7,16 +7,19 @@ import { SettingsModal } from '@/components/SettingsModal';
 import { Sidebar } from '@/components/Sidebar';
 import { StatusHeader } from '@/components/StatusHeader';
 import { TeacherStudio } from '@/components/TeacherStudio';
+import { VoiceCallOverlay } from '@/components/VoiceCallOverlay';
 import {
   SAMPLE_TEACHER_ARTIFACTS,
   formatSessionToMarkdown,
 } from '@/lib/kova-logic';
+import { matchCustomSkill } from '@/lib/skills';
 import { kovaLogger } from '@/lib/logger';
 import {
   DEFAULT_SETTINGS,
   type ApiErrorCode,
   type AssistantPersona,
   type ChatApiResponse,
+  type ChatAttachment,
   type ChatHistoryTurn,
   type ChatMessage,
   type ChatSession,
@@ -56,7 +59,7 @@ function deriveSessionTitle(text: string): string {
 export default function HomePage() {
   const [workspace, setWorkspace] = useState<WorkspaceTab>('chat');
   const [persona, setPersona] = useState<AssistantPersona>('general');
-  const [model, setModel] = useState<GeminiModelId>('gemini-4-hydrogen');
+  const [model, setModel] = useState<GeminiModelId>('qwen2.5-0.5b-local');
   const [forceSearch, setForceSearch] = useState(false);
   const [settings, setSettings] = useState<KovaSettings>(DEFAULT_SETTINGS);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -70,12 +73,14 @@ export default function HomePage() {
   const [bridgeStatus, setBridgeStatus] =
     useState<LocalBridgeStatus>('checking');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(true);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'chat' | 'terminal'>('chat');
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [latencies, setLatencies] = useState<number[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isHandsFreeSpeaking, setIsHandsFreeSpeaking] = useState(false);
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [apiKeyError, setApiKeyError] = useState<{
     code: ApiErrorCode;
     message: string;
@@ -114,11 +119,16 @@ export default function HomePage() {
               : DEFAULT_SETTINGS.newsTopics,
             bridgeUrl: parsed.bridgeUrl || DEFAULT_SETTINGS.bridgeUrl,
             autoOpenTabs: Boolean(parsed.autoOpenTabs),
-            theme: parsed.theme === 'dark' ? 'dark' : 'light',
+            theme: parsed.theme === 'light' ? 'light' : 'dark',
             defaultGradeLevel:
               parsed.defaultGradeLevel || DEFAULT_SETTINGS.defaultGradeLevel,
             defaultLanguage:
               parsed.defaultLanguage || DEFAULT_SETTINGS.defaultLanguage,
+            voiceLang: parsed.voiceLang || DEFAULT_SETTINGS.voiceLang,
+            handsFreeVoice: Boolean(parsed.handsFreeVoice),
+            customSkills: Array.isArray(parsed.customSkills)
+              ? parsed.customSkills
+              : [],
           });
         }
 
@@ -336,21 +346,27 @@ export default function HomePage() {
   );
 
   const handleSendMessage = useCallback(
-    async (text: string, attachedContext?: string) => {
-      if (!activeSession) return;
+    async (
+      text: string,
+      attachments?: ChatAttachment[],
+      overrideMessages?: ChatMessage[]
+    ) => {
+      if (!activeSession) return null;
 
-      const composedPrompt = attachedContext
-        ? `${text}\n\n---\nAttached Context:\n${attachedContext}`
-        : text;
+      const composedPrompt =
+        text.trim() || (attachments && attachments.length > 0 ? 'Analyze the attached file(s).' : '');
+      if (!composedPrompt) return null;
 
       const userMsg: ChatMessage = {
         id: `${Date.now()}-user`,
         role: 'user',
-        content: composedPrompt,
+        content: text.trim(),
+        attachments,
         timestamp: new Date().toTimeString().slice(0, 8),
       };
 
-      const history: ChatHistoryTurn[] = activeSession.messages
+      const sourceMessages = overrideMessages ?? activeSession.messages;
+      const history: ChatHistoryTurn[] = sourceMessages
         .filter((m) => !m.errorCode)
         .slice(-10)
         .map((m) => ({
@@ -364,9 +380,12 @@ export default function HomePage() {
           s.id === targetSessionId
             ? {
                 ...s,
-                title: s.messages.length === 0 ? deriveSessionTitle(text) : s.title,
+                title:
+                  sourceMessages.length === 0
+                    ? deriveSessionTitle(text.trim() || attachments?.[0]?.name || 'New Chat')
+                    : s.title,
                 updatedAt: new Date().toISOString(),
-                messages: [...s.messages, userMsg],
+                messages: [...sourceMessages, userMsg],
               }
             : s
         )
@@ -375,31 +394,34 @@ export default function HomePage() {
       setIsLoading(true);
       kovaLogger.emit(
         'INFO',
-        `Prompt dispatched (${composedPrompt.length} chars · ${persona} mode)`
+        `Prompt dispatched (${composedPrompt.length} chars${attachments?.length ? ` · ${attachments.length} attachment(s)` : ''})`
       );
 
       try {
-        const res = await fetch('/api/chat', {
+        const matchedSkill = matchCustomSkill(composedPrompt, settings.customSkills);
+        const res = await fetch('/api/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: composedPrompt,
+            attachments,
             model,
             persona,
             history,
             forceSearch,
+            customSkillName: matchedSkill?.name,
+            customSkillInstruction: matchedSkill?.instruction,
           }),
         });
 
-        const data = (await res.json()) as ChatApiResponse & {
-          error?: string;
-          errorCode?: ApiErrorCode;
-        };
-
-        if (!res.ok) {
-          const code: ApiErrorCode = data.errorCode || 'API_ERROR';
+        if (!res.ok || !res.body) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            errorCode?: ApiErrorCode;
+          };
+          const code: ApiErrorCode = errData.errorCode || 'API_ERROR';
           const friendly =
-            data.error || `Request failed with status ${res.status}.`;
+            errData.error || `Request failed with status ${res.status}.`;
           if (
             code === 'MISSING_API_KEY' ||
             code === 'INVALID_API_KEY' ||
@@ -427,32 +449,151 @@ export default function HomePage() {
                 : s
             )
           );
-          return;
+          return { reply: friendly };
         }
 
         setApiKeyError(null);
-        if (data.logs?.length) {
-          kovaLogger.emitBatch(data.logs);
+
+        const assistantId = `${Date.now()}-assistant`;
+        const assistantTimestamp = new Date().toTimeString().slice(0, 8);
+        let assistantInserted = false;
+        let streamedMeta: Partial<ChatApiResponse> = {};
+        let streamedText = '';
+        let finalDurationMs = 0;
+        let finalCreatedArtifact: ChatApiResponse['createdArtifact'];
+        let finalSources: ChatApiResponse['sources'] = [];
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            const ev = JSON.parse(trimmed) as
+              | {
+                  type: 'meta';
+                  intent: ChatApiResponse['intent'];
+                  modelUsed: GeminiModelId;
+                  detectedLanguage: ChatApiResponse['detectedLanguage'];
+                  skillUsed?: string;
+                  localCommand: LocalCommand | null;
+                  weather?: ChatApiResponse['weather'];
+                  sources: ChatApiResponse['sources'];
+                }
+              | { type: 'delta'; text: string }
+              | {
+                  type: 'done';
+                  reply: string;
+                  durationMs: number;
+                  createdArtifact?: ChatApiResponse['createdArtifact'];
+                  sources: ChatApiResponse['sources'];
+                  logs: ChatApiResponse['logs'];
+                }
+              | { type: 'error'; error: string; errorCode?: ApiErrorCode };
+
+            if (ev.type === 'error') {
+              throw new Error(ev.error);
+            }
+
+            if (ev.type === 'meta') {
+              streamedMeta = ev;
+              finalSources = ev.sources ?? [];
+              if (!assistantInserted) {
+                assistantInserted = true;
+                setIsLoading(false);
+                const initialMsg: ChatMessage = {
+                  id: assistantId,
+                  role: 'assistant',
+                  content: '',
+                  intent: ev.intent,
+                  persona,
+                  modelUsed: ev.modelUsed,
+                  sources: ev.sources,
+                  localCommand: ev.localCommand,
+                  detectedLanguage: ev.detectedLanguage,
+                  skillUsed: ev.skillUsed,
+                  weather: ev.weather,
+                  timestamp: assistantTimestamp,
+                };
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.id === targetSessionId
+                      ? {
+                          ...s,
+                          updatedAt: new Date().toISOString(),
+                          messages: [...s.messages, initialMsg],
+                        }
+                      : s
+                  )
+                );
+              }
+            } else if (ev.type === 'delta') {
+              streamedText += ev.text;
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === targetSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) =>
+                          m.id === assistantId ? { ...m, content: streamedText } : m
+                        ),
+                      }
+                    : s
+                )
+              );
+            } else if (ev.type === 'done') {
+              streamedText = ev.reply || streamedText;
+              finalDurationMs = ev.durationMs;
+              finalCreatedArtifact = ev.createdArtifact;
+              finalSources = ev.sources ?? finalSources;
+              if (ev.logs?.length) {
+                kovaLogger.emitBatch(ev.logs);
+              }
+            }
+          }
         }
 
         let localResult: LocalBridgeResult | null = null;
-        if (data.intent === 'LOCAL_TASK' && data.localCommand) {
-          localResult = await executeLocalCommand(data.localCommand);
+        if (streamedMeta.intent === 'LOCAL_TASK' && streamedMeta.localCommand) {
+          let cmdToRun = streamedMeta.localCommand;
+          if (
+            cmdToRun.action === 'memory_save' &&
+            cmdToRun.args?.text === '__PREVIOUS_USER_MESSAGE__'
+          ) {
+            const prevUserText =
+              sourceMessages.filter((m) => m.role === 'user').at(-1)?.content || '';
+            cmdToRun = {
+              action: 'memory_save',
+              args: { text: prevUserText.slice(0, 4000) },
+            };
+          }
+          localResult = await executeLocalCommand(cmdToRun);
+          if (
+            !localResult.ok &&
+            (streamedMeta.localCommand.action === 'open_url' ||
+              streamedMeta.localCommand.action === 'web_search') &&
+            streamedMeta.localCommand.args?.url
+          ) {
+            window.open(
+              streamedMeta.localCommand.args.url,
+              '_blank',
+              'noopener,noreferrer'
+            );
+            localResult = {
+              ok: true,
+              action: streamedMeta.localCommand.action,
+              summary: `Opened ${streamedMeta.localCommand.args.url} directly in browser (Local Bridge offline).`,
+            };
+          }
         }
-
-        const assistantMsg: ChatMessage = {
-          id: `${Date.now()}-assistant`,
-          role: 'assistant',
-          content: data.reply,
-          intent: data.intent,
-          persona,
-          modelUsed: data.modelUsed,
-          sources: data.sources,
-          localCommand: data.localCommand,
-          localResult,
-          timestamp: new Date().toTimeString().slice(0, 8),
-          durationMs: data.durationMs,
-        };
 
         setSessions((prev) =>
           prev.map((s) =>
@@ -460,17 +601,55 @@ export default function HomePage() {
               ? {
                   ...s,
                   updatedAt: new Date().toISOString(),
-                  messages: [...s.messages, assistantMsg],
+                  messages: s.messages.map((m) =>
+                    m.id === assistantId
+                      ? {
+                          ...m,
+                          content: streamedText,
+                          localResult,
+                          sources: finalSources,
+                          createdArtifact: finalCreatedArtifact,
+                          durationMs: finalDurationMs,
+                        }
+                      : m
+                  ),
                 }
               : s
           )
         );
 
-        setLatencies((prev) => [...prev, data.durationMs]);
+        if (
+          !voiceCallOpen &&
+          settings.handsFreeVoice &&
+          typeof window !== 'undefined' &&
+          'speechSynthesis' in window
+        ) {
+          window.speechSynthesis.cancel();
+          const spoken = streamedText
+            .replace(/```[\s\S]*?```/g, ' code block omitted ')
+            .replace(/[#*_`>|]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const utter = new SpeechSynthesisUtterance(spoken);
+          utter.lang =
+            streamedMeta.detectedLanguage === 'hi' || settings.voiceLang === 'hi-IN'
+              ? 'hi-IN'
+              : 'en-IN';
+          utter.onend = () => setIsHandsFreeSpeaking(false);
+          utter.onerror = () => setIsHandsFreeSpeaking(false);
+          setIsHandsFreeSpeaking(true);
+          window.speechSynthesis.speak(utter);
+        }
+
+        setLatencies((prev) => [...prev, finalDurationMs]);
         kovaLogger.emit(
           'DONE',
-          `Response rendered in ${(data.durationMs / 1000).toFixed(2)}s (${data.modelUsed})`
+          `Streamed in ${(finalDurationMs / 1000).toFixed(2)}s (${streamedMeta.modelUsed ?? model})`
         );
+        return {
+          reply: localResult?.ok ? `${streamedText} ${localResult.summary}` : streamedText,
+          detectedLanguage: streamedMeta.detectedLanguage,
+        };
       } catch (err) {
         const errorText =
           err instanceof Error
@@ -496,12 +675,60 @@ export default function HomePage() {
               : s
           )
         );
+        return { reply: errorText };
       } finally {
         setIsLoading(false);
       }
     },
-    [activeSession, executeLocalCommand, forceSearch, model, persona]
+    [
+      activeSession,
+      executeLocalCommand,
+      forceSearch,
+      model,
+      persona,
+      settings.customSkills,
+      settings.handsFreeVoice,
+      settings.voiceLang,
+      voiceCallOpen,
+    ]
   );
+
+  const handleEditMessage = useCallback(
+    (messageId: string, newText: string) => {
+      if (!activeSession) return;
+      const idx = activeSession.messages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+      const targetMsg = activeSession.messages[idx];
+      const priorMessages = activeSession.messages.slice(0, idx);
+      void handleSendMessage(newText, targetMsg.attachments, priorMessages);
+    },
+    [activeSession, handleSendMessage]
+  );
+
+  const handleDeleteMessage = useCallback(
+    (messageId: string) => {
+      if (!activeSession) return;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === activeSession.id
+            ? {
+                ...s,
+                updatedAt: new Date().toISOString(),
+                messages: s.messages.filter((m) => m.id !== messageId),
+              }
+            : s
+        )
+      );
+    },
+    [activeSession]
+  );
+
+  const handleClearAllSessions = useCallback(() => {
+    const fresh = createEmptySession();
+    setSessions([fresh]);
+    setActiveSessionId(fresh.id);
+    setWorkspace('chat');
+  }, []);
 
   const handleNewChat = useCallback(() => {
     const next = createEmptySession();
@@ -675,6 +902,7 @@ export default function HomePage() {
         }}
         onNewChat={handleNewChat}
         onDeleteSession={handleDeleteSession}
+        onClearAllSessions={handleClearAllSessions}
         onExportSession={handleExportSession}
         onOpenTeacherStudio={() => {
           setWorkspace('teacher');
@@ -715,6 +943,8 @@ export default function HomePage() {
           mobileView={mobileView}
           onToggleMobileView={setMobileView}
           logCount={logs.length}
+          bridgeStatus={bridgeStatus}
+          onStartVoiceCall={() => setVoiceCallOpen(true)}
         />
 
         <main className="flex min-h-0 flex-1 overflow-hidden">
@@ -769,10 +999,25 @@ export default function HomePage() {
                 isLoading={isLoading}
                 forceSearch={forceSearch}
                 onToggleForceSearch={() => setForceSearch((v) => !v)}
+                voiceLang={settings.voiceLang}
+                onChangeVoiceLang={(voiceLang) =>
+                  setSettings((prev) => ({ ...prev, voiceLang }))
+                }
+                handsFreeVoice={settings.handsFreeVoice}
+                onToggleHandsFreeVoice={() =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    handsFreeVoice: !prev.handsFreeVoice,
+                  }))
+                }
+                isHandsFreeSpeaking={isHandsFreeSpeaking}
+                onStopHandsFreeSpeaking={() => setIsHandsFreeSpeaking(false)}
                 bridgeStatus={bridgeStatus}
                 apiKeyError={apiKeyError}
                 onDismissApiKeyError={() => setApiKeyError(null)}
-                onSendMessage={(txt, ctx) => void handleSendMessage(txt, ctx)}
+                onSendMessage={(txt, atts) => void handleSendMessage(txt, atts)}
+                onEditMessage={handleEditMessage}
+                onDeleteMessage={handleDeleteMessage}
                 onTogglePinMessage={handleTogglePinMessage}
                 onOpenTeacherStudio={() => {
                   setWorkspace('teacher');
@@ -822,6 +1067,13 @@ export default function HomePage() {
           setSettings(next);
           kovaLogger.emit('SYSTEM', 'Updated workspace settings');
         }}
+      />
+
+      <VoiceCallOverlay
+        open={voiceCallOpen}
+        initialLang={settings.voiceLang}
+        onClose={() => setVoiceCallOpen(false)}
+        onExecuteTurn={(spokenText) => handleSendMessage(spokenText)}
       />
     </div>
   );
